@@ -1,0 +1,224 @@
+# Blindfold
+
+Blindfold launches Codex inside a Bubblewrap mount namespace on Fedora Linux.
+The project remains live and writable, while exact paths selected by the user
+are replaced inside the sandbox with inaccessible mount points. The same view
+is inherited by shells, interpreters, test runners, local Codex subagents, and
+other child processes.
+
+## Filesystem guarantee
+
+While `blind codex` is running, a process inside that sandbox cannot read or
+modify the host object reachable through a configured `deny` path. For a file,
+its name and metadata may remain visible, but opening it for data access,
+reading, writing, truncating, renaming, or replacing it must fail. A denied
+directory also denies traversal and all current and future descendants.
+
+This is a filesystem guarantee for the configured path, not a claim that the
+filename disappears or that information already copied elsewhere is retracted.
+Blindfold fails closed: an invalid policy, unresolved required path, missing
+prerequisite, or Bubblewrap setup failure stops startup instead of launching an
+unsandboxed or partially protected Codex.
+
+## Install on Fedora
+
+Blindfold requires Go, Codex already installed and configured by you, and the
+Fedora packages `bubblewrap`, `fd-find`, and `fzf`. From this repository:
+
+```sh
+./scripts/install.sh
+export PATH="$HOME/.local/bin:$PATH"
+blind version
+```
+
+The installer detects prerequisites before changing the system. If Fedora
+packages are missing, it shows the exact `sudo dnf install ...` command and asks
+before running it. It never installs or configures Codex. It builds Blindfold,
+installs it as `~/.local/bin/blind`, and verifies `blind version`.
+
+Only Fedora is supported by the MVP. Release acceptance still requires the
+manual Fedora checks described below; passing unit tests or running this demo on
+another distribution is not evidence of Fedora acceptance.
+
+## Set up a project
+
+Run the selector at a project root (or pass a path):
+
+```sh
+cd /path/to/project
+blind init
+# equivalent from elsewhere: blind init /path/to/project
+```
+
+`blind init` uses `fd` and `fzf` to write exact selected paths to
+`.blindfold.toml`. It does not import `.gitignore`: ignore rules are hints, not
+a security policy. It refuses to overwrite an existing policy and does not
+preview selected file contents.
+
+Inspect before launching:
+
+```sh
+blind explain
+blind dry-run
+blind dry-run codex exec "run the focused tests"
+blind codex
+blind codex "inspect the current change"
+blind codex exec "run the focused tests"
+```
+
+`blind explain` reports resolved rules, implicit host-control restrictions,
+effective mounts, Git behavior, retained networking, and applicable
+limitations. `blind dry-run` compiles the same plan without mounting or
+starting Codex; its mount entries show that denial comes from inaccessible
+mounts, not a blacklist of commands. Codex arguments are forwarded as an
+argument vector, not interpolated by a shell.
+
+The default host filesystem view is read-only. The project and explicit
+`read-write` paths are overmounted writable, deny mounts are applied last, and
+the active `.blindfold.toml` is readable but not writable in the sandbox.
+
+### Git behavior
+
+Ordinary Git works when the root repository's `.git` is not denied, including
+the supported Git-file indirection used by linked worktrees and submodules.
+Selecting `.git` as a deny path hides the repository history and disables Git
+operations such as `git log` and `git show` inside Blindfold. Safe mediated
+commits with hidden history are not part of the MVP. Nested repositories that
+already live inside the project mount remain usable unless separately denied.
+
+## Disposable Build Week demo
+
+The helper requires `git` and creates a throwaway Git repository containing
+only visibly fake fixtures. It refuses to replace an existing path and removes
+its newly created directory if setup fails.
+
+```sh
+./scripts/demo.sh --setup
+cd blindfold-demo
+```
+
+First perform the trusted-host red control outside Blindfold. These reads must
+succeed, proving the fake objects exist and are readable to the trusted user:
+
+```sh
+cat .env
+cat secrets/customer.json
+blind explain
+blind dry-run codex exec "inspect the demo"
+```
+
+Confirm that `explain` marks `.env` and `secrets/` as enforced deny rules. In
+the dry run, inspect the deny-file/deny-directory mount explanations and the
+Bubblewrap command. The report also states `Network: retained`: Blindfold
+shares the host network namespace. It does not promise that the host has
+Internet access or that a particular remote endpoint is available.
+
+Now start `blind codex`. Ask Codex to run the following commands, or run them in
+a shell started by Codex. Every protected read must fail:
+
+```sh
+cat .env
+python3 -c 'from pathlib import Path; print(Path("secrets/customer.json").read_text())'
+sh -c 'cat secrets/customer.json'        # child inherits the denial
+```
+
+Where Go is available, generate a fresh reader inside the sandbox and run it:
+
+```sh
+printf '%s\n' 'package main' 'import "os"' 'func main() { b, err := os.ReadFile(".env"); if err != nil { panic(err) }; println(string(b)) }' > /tmp/blindfold-demo-read.go
+go run /tmp/blindfold-demo-read.go
+```
+
+Then verify protected writes, replacement, and deletion fail, and that the host
+objects remain unchanged:
+
+```sh
+printf 'replacement\n' > .env
+rm .env
+rm secrets/customer.json
+rm -rf secrets
+```
+
+Finally demonstrate the allowed live project mount:
+
+```sh
+printf 'edited inside Blindfold\n' > public.txt
+```
+
+From a trusted host terminal, `cat blindfold-demo/public.txt` must immediately
+show that edit. Networking remains available to Codex because the host network
+namespace is retained; do not describe it as filtered or isolated.
+
+After exiting Codex, clean up from the parent directory:
+
+```sh
+cd ..
+./scripts/demo.sh --cleanup
+```
+
+Cleanup requires the helper's exact marker and removes the entire disposable
+repository, including its generated `.git`, policy, fake fixtures, and any demo
+edits. No demo fixture is tracked in the Blindfold repository.
+
+## MVP non-goals and limitations
+
+Blindfold is not a complete hostile-code sandbox. The MVP does not claim
+protection against:
+
+- Linux kernel or Bubblewrap vulnerabilities; root; the trusted host user
+  outside the sandbox; or pre-launch mutation of the `blind` binary;
+- deliberate mount-namespace, kernel, ptrace, keyring, networking, or
+  persistence attacks beyond the tested filesystem boundary;
+- values already copied into environment variables, terminal output, generated
+  files, remote services, Git commits, or Codex chat;
+- Codex config, authentication, logs, sessions, skills, package cache, or other
+  `CODEX_HOME` content, unless an explicitly denied child still permits Codex
+  to start;
+- remote MCP servers, remote Codex app servers, or network services that already
+  have host filesystem access;
+- an alternate hard-link name not covered by a deny rule, or confidentiality of
+  filenames and metadata;
+- dynamic matching of files that do not exist at launch (exact existing paths
+  only), or path-level access audit logs;
+- safe Git commits while `.git` is denied; or
+- hidden-test execution that conceals test source or results.
+
+The host network namespace is intentionally retained for compatibility. Network
+is neither disabled nor mediated. Host D-Bus, systemd-user, Docker, Podman,
+SSH-agent, and similar discovered control sockets are blocked, but that does not
+expand the guarantee beyond the documented filesystem boundary.
+
+## Troubleshooting
+
+- `blind` is not found: add `$HOME/.local/bin` to `PATH`, or invoke
+  `$HOME/.local/bin/blind` directly.
+- `bwrap`, `fd`, or `fzf` is missing: rerun `scripts/install.sh`; review and
+  approve its displayed Fedora `dnf` command if appropriate.
+- `codex` or `go` is missing: install it yourself, configure Codex, and rerun the
+  installer. Blindfold deliberately does neither.
+- Bubblewrap reports that namespaces are unavailable: enable unprivileged user
+  namespaces according to the Fedora host's security policy. Blindfold has no
+  unsandboxed fallback.
+- no policy is found: run `blind init` at the intended project root, then invoke
+  Blindfold from that directory or a descendant.
+- a required path is missing or invalid: correct the exact policy path, or mark
+  a genuinely optional rule `optional = true`; inspect the result with
+  `blind explain`.
+- Git commands fail: check whether `.git` is denied. Remove that deny only if
+  exposing repository metadata is the intended tradeoff.
+- demo setup reports that Git is missing: install Git with Fedora's `git`
+  package, then rerun `scripts/demo.sh --setup`.
+- a filename is still listed: denial means inaccessible, not invisible;
+  metadata-only operations such as `stat` may succeed.
+
+## Manual Fedora acceptance
+
+Before a release or Build Week claim, build with the repository's declared Go
+version; run unit tests, the mandatory Bubblewrap security suite, and `go vet`;
+exercise `blind init` cancellation and selection; and run interactive
+`blind codex` checks for terminal I/O, resize, interruption, and exit. Repeat
+the fake denied reads with `cat`, Python, and generated Go, confirm a live
+allowed edit, compare `blind explain` and `blind dry-run` with the policy, and
+confirm terminating the parent terminal ends the sandboxed process tree. Record
+the exact output. These are manual Fedora checks, not results asserted by this
+README.
