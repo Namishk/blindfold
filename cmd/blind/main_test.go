@@ -197,7 +197,7 @@ optional = true
 	dependencies.discoverControls = func() ([]sandbox.ControlTarget, error) { return nil, nil }
 	dependencies.discoverGit = func(string, sandbox.GitMode) (sandbox.GitMetadata, error) { return sandbox.GitMetadata{}, nil }
 	preflight := func() (sandbox.PreflightResult, error) {
-		return sandbox.PreflightResult{BubblewrapExecutable: "/fake/bwrap", CodexExecutable: "/fake/codex", CodexHome: codexHome}, nil
+		return sandbox.PreflightResult{BubblewrapExecutable: "/fake/bwrap", AgentExecutable: "/fake/codex", AgentState: codexHome}, nil
 	}
 	dependencies.checkPreflight = preflight
 	dependencies.inspectPreflight = preflight
@@ -366,7 +366,7 @@ func TestCodexCommandBuildsAndRunsCompletePlan(t *testing.T) {
 		},
 		checkPreflight: func() (sandbox.PreflightResult, error) {
 			record("preflight")
-			return sandbox.PreflightResult{BubblewrapExecutable: "/usr/bin/bwrap", CodexExecutable: "/usr/bin/codex", CodexHome: "/home/test/.codex"}, nil
+			return sandbox.PreflightResult{BubblewrapExecutable: "/usr/bin/bwrap", AgentExecutable: "/usr/bin/codex", AgentState: "/home/test/.codex"}, nil
 		},
 		validateArgs: func(args []string, cwd, root string) ([]string, error) {
 			record("validate-args")
@@ -479,7 +479,7 @@ func validFakeCommandDependencies() commandDependencies {
 			return policy.EffectivePolicy{}, nil
 		},
 		checkPreflight: func() (sandbox.PreflightResult, error) {
-			return sandbox.PreflightResult{BubblewrapExecutable: "/usr/bin/bwrap", CodexExecutable: "/usr/bin/codex", CodexHome: "/home/test/.codex"}, nil
+			return sandbox.PreflightResult{BubblewrapExecutable: "/usr/bin/bwrap", AgentExecutable: "/usr/bin/codex", AgentState: "/home/test/.codex"}, nil
 		},
 		validateArgs: func(args []string, _ string, _ string) ([]string, error) { return append([]string(nil), args...), nil },
 	}
@@ -797,7 +797,7 @@ func inspectionCommandDependencies(t *testing.T) commandDependencies {
 	t.Helper()
 	dependencies := validFakeCommandDependencies()
 	dependencies.inspectPreflight = func() (sandbox.PreflightResult, error) {
-		return sandbox.PreflightResult{BubblewrapExecutable: "/usr/bin/bwrap", CodexExecutable: "/usr/bin/codex", CodexHome: "/home/test/.codex"}, nil
+		return sandbox.PreflightResult{BubblewrapExecutable: "/usr/bin/bwrap", AgentExecutable: "/usr/bin/codex", AgentState: "/home/test/.codex"}, nil
 	}
 	dependencies.checkPreflight = func() (sandbox.PreflightResult, error) {
 		t.Fatal("inspection invoked executable preflight")

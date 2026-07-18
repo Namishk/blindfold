@@ -367,7 +367,7 @@ func compileCodexPlan(args []string, dependencies commandDependencies, preflight
 	if err != nil {
 		return compiledPlan{}, usageError(err)
 	}
-	logical, err := dependencies.buildPlan(preflightResult.BubblewrapExecutable, projectRoot, preflightResult.CodexHome, effective)
+	logical, err := dependencies.buildPlan(preflightResult.BubblewrapExecutable, projectRoot, preflightResult.AgentState, effective)
 	if err != nil {
 		return compiledPlan{}, launchError(err)
 	}
@@ -377,7 +377,7 @@ func compileCodexPlan(args []string, dependencies commandDependencies, preflight
 			writableGit = append(writableGit, target)
 		}
 	}
-	complete, err := dependencies.buildBubblewrap(logical, preflightResult.CodexExecutable, workingDirectory, validatedArgs, writableGit)
+	complete, err := dependencies.buildBubblewrap(logical, preflightResult.AgentExecutable, workingDirectory, validatedArgs, writableGit)
 	if err != nil {
 		return compiledPlan{}, launchError(closePlanDescriptors(complete, err))
 	}
@@ -418,33 +418,33 @@ func inspectAgentPreflight(requirements sandbox.AgentRequirements) (sandbox.Pref
 	if err != nil {
 		return sandbox.PreflightResult{}, err
 	}
-	codex, err := inspectExecutable(requirements.Executable, requirements.DisplayName)
+	agentExecutable, err := inspectExecutable(requirements.Executable, requirements.DisplayName)
 	if err != nil {
 		return sandbox.PreflightResult{}, err
 	}
-	codexHome, isSet := os.LookupEnv(requirements.StateEnvironment)
-	if isSet && codexHome != "" && requirements.StateEnvironmentSuffix != "" {
-		codexHome = filepath.Join(codexHome, requirements.StateEnvironmentSuffix)
+	agentState, isSet := os.LookupEnv(requirements.StateEnvironment)
+	if isSet && agentState != "" && requirements.StateEnvironmentSuffix != "" {
+		agentState = filepath.Join(agentState, requirements.StateEnvironmentSuffix)
 	}
-	if !isSet || codexHome == "" {
+	if !isSet || agentState == "" {
 		home, homeErr := os.UserHomeDir()
 		if homeErr != nil {
 			return sandbox.PreflightResult{}, fmt.Errorf("find %s state: find user home: %w", requirements.DisplayName, homeErr)
 		}
-		codexHome = filepath.Join(home, requirements.DefaultStateDirectory)
+		agentState = filepath.Join(home, requirements.DefaultStateDirectory)
 	}
-	codexHome, err = canonicalDirectory(codexHome, filepath.EvalSymlinks)
+	agentState, err = canonicalDirectory(agentState, filepath.EvalSymlinks)
 	if err != nil {
-		return sandbox.PreflightResult{}, fmt.Errorf("find %s state %s: %w", requirements.DisplayName, codexHome, err)
+		return sandbox.PreflightResult{}, fmt.Errorf("find %s state %s: %w", requirements.DisplayName, agentState, err)
 	}
-	info, err := os.Stat(codexHome)
+	info, err := os.Stat(agentState)
 	if err != nil {
-		return sandbox.PreflightResult{}, fmt.Errorf("find %s state %s: %w", requirements.DisplayName, codexHome, err)
+		return sandbox.PreflightResult{}, fmt.Errorf("find %s state %s: %w", requirements.DisplayName, agentState, err)
 	}
 	if !info.IsDir() {
-		return sandbox.PreflightResult{}, fmt.Errorf("find %s state %s: not a directory", requirements.DisplayName, codexHome)
+		return sandbox.PreflightResult{}, fmt.Errorf("find %s state %s: not a directory", requirements.DisplayName, agentState)
 	}
-	return sandbox.PreflightResult{BubblewrapExecutable: bubblewrap, CodexExecutable: codex, CodexHome: codexHome}, nil
+	return sandbox.PreflightResult{BubblewrapExecutable: bubblewrap, AgentExecutable: agentExecutable, AgentState: agentState}, nil
 }
 
 func inspectExecutable(name, displayName string) (string, error) {

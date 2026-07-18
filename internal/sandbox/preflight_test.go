@@ -79,7 +79,7 @@ func TestPreflightRejectsBubblewrapVersionCommandFailure(t *testing.T) {
 	}
 }
 
-func TestPreflightUsesCodexHomeBeforeUserHome(t *testing.T) {
+func TestPreflightUsesAgentStateBeforeUserHome(t *testing.T) {
 	fixture := newPreflightFixture(t)
 	dependencies := fixture.dependencies("bubblewrap 0.11.0", "")
 	dependencies.userHomeDir = func() (string, error) { return "", errors.New("must not be called") }
@@ -87,8 +87,8 @@ func TestPreflightUsesCodexHomeBeforeUserHome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.CodexHome != fixture.codexHome {
-		t.Fatalf("CodexHome = %q, want %q", result.CodexHome, fixture.codexHome)
+	if result.AgentState != fixture.codexHome {
+		t.Fatalf("AgentState = %q, want %q", result.AgentState, fixture.codexHome)
 	}
 }
 
@@ -114,7 +114,7 @@ func TestPreflightResolvesAgentSpecificExecutableAndState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.CodexExecutable != claude || result.CodexHome != claudeState {
+	if result.AgentExecutable != claude || result.AgentState != claudeState {
 		t.Fatalf("preflight = %#v, want Claude executable and state", result)
 	}
 }
@@ -128,12 +128,12 @@ func TestPreflightFallsBackToUserCodexDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.CodexHome != fixture.codexHome {
-		t.Fatalf("CodexHome = %q, want %q", result.CodexHome, fixture.codexHome)
+	if result.AgentState != fixture.codexHome {
+		t.Fatalf("AgentState = %q, want %q", result.AgentState, fixture.codexHome)
 	}
 }
 
-func TestPreflightCanonicalizesSymlinkedCodexHome(t *testing.T) {
+func TestPreflightCanonicalizesSymlinkedAgentState(t *testing.T) {
 	fixture := newPreflightFixture(t)
 	link := filepath.Join(fixture.root, "codex-link")
 	if err := os.Symlink(fixture.codexHome, link); err != nil {
@@ -145,8 +145,8 @@ func TestPreflightCanonicalizesSymlinkedCodexHome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.CodexHome != fixture.codexHome {
-		t.Fatalf("CodexHome = %q, want canonical %q", result.CodexHome, fixture.codexHome)
+	if result.AgentState != fixture.codexHome {
+		t.Fatalf("AgentState = %q, want canonical %q", result.AgentState, fixture.codexHome)
 	}
 }
 
