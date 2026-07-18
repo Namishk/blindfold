@@ -188,6 +188,7 @@ func validateExplicitOverlaps(rules []EffectiveRule) error {
 }
 
 func mergeRules(explicit, implicit []EffectiveRule, policyPath string, policyKind TargetKind) ([]EffectiveRule, error) {
+	implicit = coalesceImplicitRules(implicit)
 	rules := append([]EffectiveRule(nil), explicit...)
 	for _, rule := range rules {
 		if rule.Rule.Access == AccessDeny && isAncestor(rule.CanonicalPath, policyPath) {
@@ -230,6 +231,33 @@ func mergeRules(explicit, implicit []EffectiveRule, policyPath string, policyKin
 	}
 	rules = append(rules, EffectiveRule{Rule: PathRule{Path: policyPath, Access: AccessReadOnly}, AbsolutePath: policyPath, CanonicalPath: policyPath, TargetKind: policyKind, RuleOrigin: RuleOriginPolicy})
 	return rules, nil
+}
+
+func coalesceImplicitRules(rules []EffectiveRule) []EffectiveRule {
+	ordered := append([]EffectiveRule(nil), rules...)
+	sort.Slice(ordered, func(i, j int) bool {
+		leftDepth := pathDepth(ordered[i].CanonicalPath)
+		rightDepth := pathDepth(ordered[j].CanonicalPath)
+		if leftDepth != rightDepth {
+			return leftDepth < rightDepth
+		}
+		return ordered[i].CanonicalPath < ordered[j].CanonicalPath
+	})
+
+	coalesced := make([]EffectiveRule, 0, len(ordered))
+	for _, candidate := range ordered {
+		isCovered := false
+		for _, existing := range coalesced {
+			if existing.CanonicalPath == candidate.CanonicalPath || isAncestor(existing.CanonicalPath, candidate.CanonicalPath) {
+				isCovered = true
+				break
+			}
+		}
+		if !isCovered {
+			coalesced = append(coalesced, candidate)
+		}
+	}
+	return coalesced
 }
 
 func accessStrength(access Access) int {

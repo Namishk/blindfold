@@ -169,6 +169,25 @@ func TestValidateImplicitDenyInteractions(t *testing.T) {
 	}
 }
 
+func TestValidateCoalescesNestedImplicitDenies(t *testing.T) {
+	fixture := newValidateFixture(t)
+	ancestor := fixture.directory(t, "external-git")
+	descendant := fixture.directory(t, "external-git/worktrees/project")
+
+	effective, err := Validate(nil, fixture.root, fixture.policyPath, []string{descendant, ancestor})
+	if err != nil {
+		t.Fatalf("Validate() error = %v", err)
+	}
+	want := []string{fixture.policyPath, ancestor}
+	var paths []string
+	for _, rule := range effective.rules {
+		paths = append(paths, rule.CanonicalPath)
+	}
+	if !reflect.DeepEqual(paths, want) {
+		t.Fatalf("implicit paths = %#v, want %#v", paths, want)
+	}
+}
+
 func TestValidateClassifiesSupportedTargetsAndRejectsIPC(t *testing.T) {
 	fixture := newValidateFixture(t)
 	regular := fixture.file(t, "regular")
