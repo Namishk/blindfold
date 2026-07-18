@@ -57,6 +57,36 @@ Limitations: filesystem paths created after startup are not dynamically protecte
 	}
 }
 
+func TestExplainRendersRequestedRuleFromExactEffectiveState(t *testing.T) {
+	report := Report{
+		PolicyPath:  "/p/.blindfold.toml",
+		ProjectRoot: "/p",
+		Requested: []policy.ResolvedPathRule{
+			{Rule: policy.PathRule{Path: "coalesced", Access: policy.AccessDeny}, AbsolutePath: "/p/coalesced", CanonicalPath: "/p/coalesced"},
+			{Rule: policy.PathRule{Path: "invalid", Access: policy.AccessReadOnly}, AbsolutePath: "/p/invalid", CanonicalPath: "/p/invalid"},
+		},
+		Effective: []policy.EffectiveRule{{CanonicalPath: "/p/coalesced", TargetKind: policy.TargetKindDirectory, RuleOrigin: policy.RuleOriginCoalesced}},
+	}
+	var output bytes.Buffer
+	if err := Render(&output, report); err != nil {
+		t.Fatal(err)
+	}
+	const want = `Policy: /p/.blindfold.toml
+Project: /p
+Rules:
+  coalesced requested=coalesced absolute=/p/coalesced canonical=/p/coalesced access=deny type=directory optional=false
+  invalid requested=invalid absolute=/p/invalid canonical=/p/invalid access=read-only type=invalid optional=false
+Host controls:
+Mounts:
+Network: retained (host network namespace is shared).
+Git: Git metadata is inside the project or absent; ordinary Git remains available.
+Limitations: filesystem paths created after startup are not dynamically protected; environment values, kernel attacks, remote services, and alternate hard-link names are outside the guarantee.
+`
+	if output.String() != want {
+		t.Fatalf("output mismatch\n got: %q\nwant: %q", output.String(), want)
+	}
+}
+
 func TestDryRunShellEscapesArgumentsWithoutChangingPlan(t *testing.T) {
 	plan := sandbox.Plan{Executable: "/usr/bin/bwrap", Args: []string{"--perms", "000", "--ro-bind-data", "3", "/p/secret", "--", "/usr/bin/codex", "two words", "$HOME", "it's"}, Mounts: []sandbox.MountExplanation{{Operation: sandbox.MountDenyFile, TargetPath: "/p/secret", RuleOrigin: policy.RuleOriginExplicit}}}
 	report := Report{PolicyPath: "/p/.blindfold.toml", ProjectRoot: "/p", Plan: plan}

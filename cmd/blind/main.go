@@ -158,7 +158,7 @@ func runWithDependencies(args []string, stdout, stderr io.Writer, dependencies c
 			writeCommandUsage(stdout, "dry-run")
 			return 0
 		}
-		if err := runInspection(args[1:], true, stdout, stderr, dependencies); err != nil {
+		if err := runInspection(dryRunCodexArgs(args[1:]), true, stdout, stderr, dependencies); err != nil {
 			fmt.Fprintf(stderr, "blind: %v\n", err)
 			return commandExitCode(err)
 		}
@@ -168,6 +168,14 @@ func runWithDependencies(args []string, stdout, stderr io.Writer, dependencies c
 		writeUsage(stderr)
 		return 2
 	}
+}
+
+func dryRunCodexArgs(args []string) []string {
+	normalized := append([]string(nil), args...)
+	if len(normalized) > 0 && normalized[0] == "codex" {
+		return normalized[1:]
+	}
+	return normalized
 }
 
 func isHelpRequest(args []string) bool {

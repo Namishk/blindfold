@@ -25,13 +25,16 @@ func Render(output io.Writer, report Report) error {
 		return fmt.Errorf("render explanation: %w", err)
 	}
 	for _, rule := range report.Requested {
-		status := "enforced"
+		status := "invalid"
 		canonical := rule.CanonicalPath
-		kind := targetKind(report.Effective, canonical)
+		kind := "invalid"
 		if canonical == "" {
 			status = "optional-missing"
 			canonical = "-"
 			kind = "missing"
+		} else if effectiveRule, ok := exactEffectiveRule(report.Effective, canonical); ok {
+			status = ruleStatus(effectiveRule.RuleOrigin)
+			kind = string(effectiveRule.TargetKind)
 		}
 		if _, err := fmt.Fprintf(output, "  %s requested=%s absolute=%s canonical=%s access=%s type=%s optional=%t\n", status, rule.Rule.Path, rule.AbsolutePath, canonical, rule.Rule.Access, kind, rule.Rule.Optional); err != nil {
 			return fmt.Errorf("render explanation: %w", err)
@@ -114,14 +117,27 @@ func redactedArguments(arguments []string) []string {
 	return redacted
 }
 
-func targetKind(rules []policy.EffectiveRule, path string) string {
+func exactEffectiveRule(rules []policy.EffectiveRule, path string) (policy.EffectiveRule, bool) {
 	for _, rule := range rules {
 		if rule.CanonicalPath != path {
 			continue
 		}
-		return string(rule.TargetKind)
+		return rule, true
 	}
-	return "invalid"
+	return policy.EffectiveRule{}, false
+}
+
+func ruleStatus(ruleOrigin policy.RuleOrigin) string {
+	switch ruleOrigin {
+	case policy.RuleOriginCoalesced:
+		return "coalesced"
+	case policy.RuleOriginImplicit:
+		return "implicit"
+	case policy.RuleOriginExplicit, policy.RuleOriginPolicy, "":
+		return "enforced"
+	default:
+		return "invalid"
+	}
 }
 
 func mountStatus(mount sandbox.MountExplanation) string {

@@ -569,7 +569,7 @@ func TestExplainCompilesCompletePlanWithoutInvokingDependencies(t *testing.T) {
 	const want = `Policy: /workspace/project/.blindfold.toml
 Project: /workspace/project
 Rules:
-  enforced requested=secret absolute=/workspace/project/secret canonical=/workspace/project/secret access=deny type=invalid optional=false
+  invalid requested=secret absolute=/workspace/project/secret canonical=/workspace/project/secret access=deny type=invalid optional=false
 Host controls:
 Mounts:
   enforced operation=base-host-read-only target=/ origin=system
@@ -599,6 +599,33 @@ func TestDryRunUsesCompiledArgvAndShellEscapesOnlyForOutput(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "/usr/bin/bwrap -- /usr/bin/codex '<redacted-codex-argument>'") || strings.Contains(stdout.String(), "two words") {
 		t.Fatalf("stdout = %q", stdout.String())
+	}
+}
+
+func TestDryRunAcceptsOptionalCodexGrammarMarkerWithoutMutatingArguments(t *testing.T) {
+	for _, command := range [][]string{{"dry-run", "exec", "prompt"}, {"dry-run", "codex", "exec", "prompt"}} {
+		command := append([]string(nil), command...)
+		original := append([]string(nil), command...)
+		dependencies := inspectionCommandDependencies(t)
+		var validatedArgs []string
+		dependencies.validateArgs = func(args []string, _, _ string) ([]string, error) {
+			validatedArgs = append([]string(nil), args...)
+			return append([]string(nil), args...), nil
+		}
+		dependencies.buildBubblewrap = func(_ sandbox.Plan, _, _ string, args []string, _ []sandbox.GitTarget) (sandbox.Plan, error) {
+			return sandbox.Plan{Executable: "/usr/bin/bwrap", Args: append([]string{"--", "/usr/bin/codex"}, args...)}, nil
+		}
+		var stdout bytes.Buffer
+		var stderr bytes.Buffer
+		if exitCode := runWithDependencies(command, &stdout, &stderr, dependencies); exitCode != 0 {
+			t.Fatalf("command %q exit = %d, stderr = %q", command, exitCode, stderr.String())
+		}
+		if !reflect.DeepEqual(validatedArgs, []string{"exec", "prompt"}) {
+			t.Fatalf("command %q validated argv = %#v", command, validatedArgs)
+		}
+		if !reflect.DeepEqual(command, original) {
+			t.Fatalf("command mutated: got %#v, want %#v", command, original)
+		}
 	}
 }
 
