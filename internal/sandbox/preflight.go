@@ -20,6 +20,13 @@ type PreflightResult struct {
 	CodexHome            string
 }
 
+type AgentRequirements struct {
+	Executable            string
+	DisplayName           string
+	StateEnvironment      string
+	DefaultStateDirectory string
+}
+
 type preflightDependencies struct {
 	lookPath    func(string) (string, error)
 	run         func(string, ...string) ([]byte, error)
@@ -29,6 +36,10 @@ type preflightDependencies struct {
 
 // CheckPreflight verifies the host prerequisites required to construct a sandbox.
 func CheckPreflight() (PreflightResult, error) {
+	return CheckAgentPreflight(AgentRequirements{Executable: "codex", DisplayName: "Codex", StateEnvironment: "CODEX_HOME", DefaultStateDirectory: ".codex"})
+}
+
+func CheckAgentPreflight(requirements AgentRequirements) (PreflightResult, error) {
 	return checkPreflight(preflightDependencies{
 		lookPath: exec.LookPath,
 		run: func(executable string, args ...string) ([]byte, error) {
@@ -36,10 +47,14 @@ func CheckPreflight() (PreflightResult, error) {
 		},
 		lookupEnv:   os.LookupEnv,
 		userHomeDir: os.UserHomeDir,
-	})
+	}, requirements)
 }
 
-func checkPreflight(dependencies preflightDependencies) (PreflightResult, error) {
+func checkPreflight(dependencies preflightDependencies, optionalRequirements ...AgentRequirements) (PreflightResult, error) {
+	requirements := AgentRequirements{Executable: "codex", DisplayName: "Codex", StateEnvironment: "CODEX_HOME", DefaultStateDirectory: ".codex"}
+	if len(optionalRequirements) == 1 {
+		requirements = optionalRequirements[0]
+	}
 	bubblewrapExecutable, err := resolveExecutable(dependencies.lookPath, "bwrap", "Bubblewrap")
 	if err != nil {
 		return PreflightResult{}, err
@@ -52,11 +67,11 @@ func checkPreflight(dependencies preflightDependencies) (PreflightResult, error)
 		return PreflightResult{}, err
 	}
 
-	codexExecutable, err := resolveExecutable(dependencies.lookPath, "codex", "Codex")
+	codexExecutable, err := resolveExecutable(dependencies.lookPath, requirements.Executable, requirements.DisplayName)
 	if err != nil {
 		return PreflightResult{}, err
 	}
-	codexHome, err := resolveCodexHome(dependencies)
+	codexHome, err := resolveAgentState(dependencies, requirements)
 	if err != nil {
 		return PreflightResult{}, err
 	}
@@ -109,33 +124,37 @@ func validateBubblewrapVersion(output string) error {
 }
 
 func resolveCodexHome(dependencies preflightDependencies) (string, error) {
-	codexHome, isSet := dependencies.lookupEnv("CODEX_HOME")
+	return resolveAgentState(dependencies, AgentRequirements{DisplayName: "Codex", StateEnvironment: "CODEX_HOME", DefaultStateDirectory: ".codex"})
+}
+
+func resolveAgentState(dependencies preflightDependencies, requirements AgentRequirements) (string, error) {
+	codexHome, isSet := dependencies.lookupEnv(requirements.StateEnvironment)
 	if !isSet || codexHome == "" {
 		home, err := dependencies.userHomeDir()
 		if err != nil {
-			return "", fmt.Errorf("find Codex state: find user home: %w", err)
+			return "", fmt.Errorf("find %s state: find user home: %w", requirements.DisplayName, err)
 		}
 		if !filepath.IsAbs(home) || filepath.Clean(home) != home {
 			return "", fmt.Errorf("find Codex state: user home %q must be a clean absolute path", home)
 		}
-		codexHome = filepath.Join(home, ".codex")
+		codexHome = filepath.Join(home, requirements.DefaultStateDirectory)
 	}
 	if !filepath.IsAbs(codexHome) || filepath.Clean(codexHome) != codexHome {
-		return "", fmt.Errorf("find Codex state %q: path must be a clean absolute path", codexHome)
+		return "", fmt.Errorf("find %s state %q: path must be a clean absolute path", requirements.DisplayName, codexHome)
 	}
 	canonical, err := filepath.EvalSymlinks(codexHome)
 	if err != nil {
-		return "", fmt.Errorf("find Codex state %s: %w", codexHome, err)
+		return "", fmt.Errorf("find %s state %s: %w", requirements.DisplayName, codexHome, err)
 	}
 	info, err := os.Stat(canonical)
 	if err != nil {
-		return "", fmt.Errorf("find Codex state %s: %w", codexHome, err)
+		return "", fmt.Errorf("find %s state %s: %w", requirements.DisplayName, codexHome, err)
 	}
 	if !info.IsDir() {
-		return "", fmt.Errorf("find Codex state %s: not a directory", codexHome)
+		return "", fmt.Errorf("find %s state %s: not a directory", requirements.DisplayName, codexHome)
 	}
 	if !filepath.IsAbs(canonical) || filepath.Clean(canonical) != canonical {
-		return "", fmt.Errorf("find Codex state %s: canonical path %q must be a clean absolute path", codexHome, canonical)
+		return "", fmt.Errorf("find %s state %s: canonical path %q must be a clean absolute path", requirements.DisplayName, codexHome, canonical)
 	}
 	return canonical, nil
 }

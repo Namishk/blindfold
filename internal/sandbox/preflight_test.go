@@ -92,6 +92,33 @@ func TestPreflightUsesCodexHomeBeforeUserHome(t *testing.T) {
 	}
 }
 
+func TestPreflightResolvesAgentSpecificExecutableAndState(t *testing.T) {
+	fixture := newPreflightFixture(t)
+	claude := filepath.Join(fixture.root, "bin", "claude")
+	claudeState := filepath.Join(fixture.root, "home", ".claude")
+	if err := os.WriteFile(claude, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(claudeState, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dependencies := fixture.dependencies("bubblewrap 0.11.0", "")
+	dependencies.lookPath = func(name string) (string, error) {
+		if name == "bwrap" {
+			return fixture.bwrap, nil
+		}
+		return claude, nil
+	}
+	dependencies.lookupEnv = func(string) (string, bool) { return "", false }
+	result, err := checkPreflight(dependencies, AgentRequirements{Executable: "claude", DisplayName: "Claude Code", StateEnvironment: "CLAUDE_CONFIG_DIR", DefaultStateDirectory: ".claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.CodexExecutable != claude || result.CodexHome != claudeState {
+		t.Fatalf("preflight = %#v, want Claude executable and state", result)
+	}
+}
+
 func TestPreflightFallsBackToUserCodexDirectory(t *testing.T) {
 	fixture := newPreflightFixture(t)
 	dependencies := fixture.dependencies("bubblewrap 0.11.0", "")
