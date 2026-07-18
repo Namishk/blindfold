@@ -308,6 +308,25 @@ func TestBuildAgentBubblewrapPlanUsesAgentSpecificLaunchArguments(t *testing.T) 
 	}
 }
 
+func TestBuildAgentBubblewrapPlanCanIsolateNetwork(t *testing.T) {
+	fixture := newPlanFixture(t)
+	effective := validatePlanPolicy(t, fixture, nil, nil)
+	logical, err := BuildPlan("/usr/bin/bwrap", fixture.project, fixture.codexHome, effective)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logical.Network = NetworkIsolated
+	plan, err := BuildAgentBubblewrapPlan(logical, "/usr/bin/codex", fixture.project, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, argument := range plan.Args {
+		if argument == "--share-net" {
+			t.Fatal("isolated plan retained --share-net")
+		}
+	}
+}
+
 func TestBuildBubblewrapPlanClosesDescriptorsAndReturnsZeroPlanOnFailure(t *testing.T) {
 	fixture := newPlanFixture(t)
 	first := fixture.file(t, "deny-first")

@@ -87,6 +87,17 @@ Limitations: filesystem paths created after startup are not dynamically protecte
 	}
 }
 
+func TestExplainReportsIsolatedNetwork(t *testing.T) {
+	report := Report{PolicyPath: "/p/.blindfold.toml", ProjectRoot: "/p", Plan: sandbox.Plan{Network: sandbox.NetworkIsolated}}
+	var output bytes.Buffer
+	if err := Render(&output, report); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "Network: isolated (a private network namespace is used).") {
+		t.Fatalf("output = %q", output.String())
+	}
+}
+
 func TestDryRunShellEscapesArgumentsWithoutChangingPlan(t *testing.T) {
 	plan := sandbox.Plan{Executable: "/usr/bin/bwrap", Args: []string{"--perms", "000", "--ro-bind-data", "3", "/p/secret", "--", "/usr/bin/codex", "two words", "$HOME", "it's"}, Mounts: []sandbox.MountExplanation{{Operation: sandbox.MountDenyFile, TargetPath: "/p/secret", RuleOrigin: policy.RuleOriginExplicit}}}
 	report := Report{PolicyPath: "/p/.blindfold.toml", ProjectRoot: "/p", Plan: plan}

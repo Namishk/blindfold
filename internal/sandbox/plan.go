@@ -16,6 +16,13 @@ import (
 
 type MountOperation string
 
+type NetworkMode string
+
+const (
+	NetworkShared   NetworkMode = ""
+	NetworkIsolated NetworkMode = "isolated"
+)
+
 const (
 	MountBaseHostReadOnly         MountOperation = "base-host-read-only"
 	MountProjectReadWrite         MountOperation = "project-read-write"
@@ -68,8 +75,12 @@ func buildAgentBubblewrapPlan(logical Plan, agentExecutable, workingDirectory st
 		return Plan{}, err
 	}
 
-	compiled := Plan{Executable: logical.Executable, Warnings: append([]string(nil), logical.Warnings...)}
-	args := []string{"--unshare-all", "--share-net", "--die-with-parent", "--new-session", "--cap-drop", "ALL"}
+	compiled := Plan{Executable: logical.Executable, Network: logical.Network, Warnings: append([]string(nil), logical.Warnings...)}
+	args := []string{"--unshare-all"}
+	if logical.Network != NetworkIsolated {
+		args = append(args, "--share-net")
+	}
+	args = append(args, "--die-with-parent", "--new-session", "--cap-drop", "ALL")
 	appendMount := func(mount MountExplanation, mountArgs ...string) {
 		args = append(args, mountArgs...)
 		compiled.Mounts = append(compiled.Mounts, mount)
@@ -290,6 +301,9 @@ func validateGitTargets(targets []GitTarget, mounts []MountExplanation) ([]check
 }
 
 func validateCompilerInputs(logical Plan, codexExecutable, workingDirectory string) error {
+	if logical.Network != NetworkShared && logical.Network != NetworkIsolated {
+		return fmt.Errorf("compile Bubblewrap plan: unsupported network mode %q", logical.Network)
+	}
 	if err := validateAbsolutePath("Bubblewrap executable", logical.Executable); err != nil {
 		return err
 	}
@@ -346,6 +360,7 @@ func validateCompilerInputs(logical Plan, codexExecutable, workingDirectory stri
 
 type Plan struct {
 	Executable string
+	Network    NetworkMode
 	Args       []string
 	ExtraFiles []*os.File
 	Mounts     []MountExplanation

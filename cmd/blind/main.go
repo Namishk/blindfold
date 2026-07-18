@@ -340,6 +340,23 @@ func compileCodexPlan(args []string, dependencies commandDependencies, preflight
 		}
 		resolved = append(resolved, resolvedRule)
 	}
+	if loaded.Settings.GitHistory == policy.GitHistoryHidden {
+		gitRule := policy.PathRule{Path: ".git", Access: policy.AccessDeny, Optional: true, Reason: "Git history hidden by policy setting"}
+		resolvedGit, resolveErr := dependencies.resolvePath(gitRule, projectRoot, homeDirectory, dependencies.lookupEnv)
+		if resolveErr != nil {
+			return compiledPlan{}, usageError(fmt.Errorf("resolve hidden Git history: %w", resolveErr))
+		}
+		shouldAppend := true
+		for _, rule := range resolved {
+			if rule.AbsolutePath == resolvedGit.AbsolutePath && rule.Rule.Access == policy.AccessDeny {
+				shouldAppend = false
+				break
+			}
+		}
+		if shouldAppend {
+			resolved = append(resolved, resolvedGit)
+		}
+	}
 	controls, err := dependencies.discoverControls()
 	if err != nil {
 		return compiledPlan{}, usageError(err)
@@ -370,6 +387,9 @@ func compileCodexPlan(args []string, dependencies commandDependencies, preflight
 	logical, err := dependencies.buildPlan(preflightResult.BubblewrapExecutable, projectRoot, preflightResult.AgentState, effective)
 	if err != nil {
 		return compiledPlan{}, launchError(err)
+	}
+	if loaded.Settings.Network == policy.NetworkIsolated {
+		logical.Network = sandbox.NetworkIsolated
 	}
 	writableGit := make([]sandbox.GitTarget, 0, len(gitMetadata.ExternalTargets))
 	for _, target := range gitMetadata.ExternalTargets {

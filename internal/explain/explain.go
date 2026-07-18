@@ -70,7 +70,11 @@ func Render(output io.Writer, report Report) error {
 	} else if hasGitWritable(report.Plan.Mounts) {
 		git = "Git linked-worktree metadata outside the project is writable."
 	}
-	_, err := fmt.Fprintf(output, "Network: retained (host network namespace is shared).\nGit: %s\nLimitations: filesystem paths created after startup are not dynamically protected; environment values, kernel attacks, remote services, and alternate hard-link names are outside the guarantee.\n", git)
+	network := "retained (host network namespace is shared)"
+	if report.Plan.Network == sandbox.NetworkIsolated {
+		network = "isolated (a private network namespace is used)"
+	}
+	_, err := fmt.Fprintf(output, "Network: %s.\nGit: %s\nLimitations: filesystem paths created after startup are not dynamically protected; environment values, kernel attacks, remote services, and alternate hard-link names are outside the guarantee.\n", network, git)
 	if err != nil {
 		return fmt.Errorf("render explanation: %w", err)
 	}

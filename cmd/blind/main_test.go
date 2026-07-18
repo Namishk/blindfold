@@ -485,6 +485,42 @@ func validFakeCommandDependencies() commandDependencies {
 	}
 }
 
+func TestPolicySettingsReachGitDiscoveryAndSandboxPlan(t *testing.T) {
+	dependencies := validFakeCommandDependencies()
+	dependencies.loadPolicy = func(string) (policy.Policy, error) {
+		return policy.Policy{Version: 1, Settings: policy.Settings{Network: policy.NetworkIsolated, GitHistory: policy.GitHistoryHidden}}, nil
+	}
+	dependencies.resolvePath = func(rule policy.PathRule, root, _ string, _ policy.EnvironmentLookup) (policy.ResolvedPathRule, error) {
+		absolute := filepath.Join(root, rule.Path)
+		return policy.ResolvedPathRule{Rule: rule, AbsolutePath: absolute, CanonicalPath: absolute}, nil
+	}
+	dependencies.discoverGit = func(_ string, mode sandbox.GitMode) (sandbox.GitMetadata, error) {
+		if mode != sandbox.GitModeDenied {
+			t.Fatalf("Git mode = %q, want denied", mode)
+		}
+		return sandbox.GitMetadata{}, nil
+	}
+	dependencies.validatePolicy = func(rules []policy.ResolvedPathRule, _, _ string, _ []string) (policy.EffectivePolicy, error) {
+		if len(rules) != 1 || rules[0].Rule.Path != ".git" || rules[0].Rule.Access != policy.AccessDeny {
+			t.Fatalf("rules = %#v, want generated .git deny", rules)
+		}
+		return policy.EffectivePolicy{}, nil
+	}
+	dependencies.buildPlan = func(string, string, string, policy.EffectivePolicy) (sandbox.Plan, error) {
+		return sandbox.Plan{Executable: "/usr/bin/bwrap"}, nil
+	}
+	dependencies.buildBubblewrap = func(logical sandbox.Plan, _ string, _ string, _ []string, _ []sandbox.GitTarget) (sandbox.Plan, error) {
+		if logical.Network != sandbox.NetworkIsolated {
+			t.Fatalf("network = %q, want isolated", logical.Network)
+		}
+		return sandbox.Plan{Executable: "/usr/bin/bwrap"}, nil
+	}
+	dependencies.runPlan = func(sandbox.Plan) error { return errors.New("runner returned") }
+	if exitCode := runWithDependencies([]string{"codex"}, io.Discard, io.Discard, dependencies); exitCode != 4 {
+		t.Fatalf("exit = %d, want runner failure", exitCode)
+	}
+}
+
 func TestCodexCommandDependencyFailureDoesNotLaunch(t *testing.T) {
 	dependencies := validFakeCommandDependencies()
 	dependencies.checkPreflight = func() (sandbox.PreflightResult, error) {
