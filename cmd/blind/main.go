@@ -150,11 +150,15 @@ func runWithDependencies(args []string, stdout, stderr io.Writer, dependencies c
 			writeCommandUsage(stdout, "explain")
 			return 0
 		}
-		if len(args) != 1 {
-			fmt.Fprintln(stderr, "blind: explain does not accept arguments")
+		if len(args) > 2 || (len(args) == 2 && !isAgentName(args[1])) {
+			fmt.Fprintln(stderr, "blind: explain accepts one optional agent: codex, claude, or opencode")
 			return 2
 		}
-		if err := runInspection(nil, false, stdout, stderr, dependencies); err != nil {
+		agentName := "codex"
+		if len(args) == 2 {
+			agentName = args[1]
+		}
+		if err := runInspection(nil, false, stdout, stderr, dependenciesForAgent(agentName, dependencies, true)); err != nil {
 			fmt.Fprintf(stderr, "blind: %v\n", err)
 			return commandExitCode(err)
 		}
@@ -240,10 +244,14 @@ func dryRunCodexArgs(args []string) []string {
 }
 
 func dryRunAgentArgs(args []string) (string, []string) {
-	if len(args) > 0 && (args[0] == "codex" || args[0] == "claude" || args[0] == "opencode") {
+	if len(args) > 0 && isAgentName(args[0]) {
 		return args[0], append([]string(nil), args[1:]...)
 	}
 	return "codex", append([]string(nil), args...)
+}
+
+func isAgentName(name string) bool {
+	return name == "codex" || name == "claude" || name == "opencode"
 }
 
 func isHelpRequest(args []string) bool {
@@ -500,7 +508,7 @@ func writeUsage(output io.Writer) {
   blind codex [arguments...]
   blind claude [arguments...]
   blind opencode [arguments...]
-  blind explain
+  blind explain [agent]
   blind dry-run [agent] [arguments...]
   blind version
 
@@ -514,7 +522,7 @@ func writeCommandUsage(output io.Writer, command string) bool {
 		"codex":    "Usage: blind codex [arguments...]\n\nRun Codex inside the Blindfold sandbox and forward all arguments unchanged.\n",
 		"claude":   "Usage: blind claude [arguments...]\n\nRun Claude Code inside the Blindfold sandbox and forward all arguments unchanged.\n",
 		"opencode": "Usage: blind opencode [arguments...]\n\nRun OpenCode inside the Blindfold sandbox and forward all arguments unchanged.\n",
-		"explain":  "Usage: blind explain\n\nDescribe the resolved policy and sandbox plan without launching Codex.\n",
+		"explain":  "Usage: blind explain [agent]\n\nDescribe the resolved policy and sandbox plan without launching an agent. The agent defaults to codex.\n",
 		"dry-run":  "Usage: blind dry-run [agent] [arguments...]\n\nRender the complete sandbox command without executing it. The agent defaults to codex.\n",
 		"version":  "Usage: blind version\n\nPrint the Blindfold, Go, and supported policy versions.\n",
 	}

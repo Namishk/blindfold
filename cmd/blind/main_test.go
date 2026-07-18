@@ -32,7 +32,7 @@ func TestHelpDoesNotRequirePolicy(t *testing.T) {
   blind codex [arguments...]
   blind claude [arguments...]
   blind opencode [arguments...]
-  blind explain
+  blind explain [agent]
   blind dry-run [agent] [arguments...]
   blind version
 
@@ -55,7 +55,7 @@ func TestCommandHelpDoesNotRequirePolicy(t *testing.T) {
 		{args: []string{"codex", "--help"}, want: "Usage: blind codex [arguments...]\n\nRun Codex inside the Blindfold sandbox and forward all arguments unchanged.\n"},
 		{args: []string{"claude", "--help"}, want: "Usage: blind claude [arguments...]\n\nRun Claude Code inside the Blindfold sandbox and forward all arguments unchanged.\n"},
 		{args: []string{"opencode", "--help"}, want: "Usage: blind opencode [arguments...]\n\nRun OpenCode inside the Blindfold sandbox and forward all arguments unchanged.\n"},
-		{args: []string{"explain", "-h"}, want: "Usage: blind explain\n\nDescribe the resolved policy and sandbox plan without launching Codex.\n"},
+		{args: []string{"explain", "-h"}, want: "Usage: blind explain [agent]\n\nDescribe the resolved policy and sandbox plan without launching an agent. The agent defaults to codex.\n"},
 		{args: []string{"dry-run", "--help"}, want: "Usage: blind dry-run [agent] [arguments...]\n\nRender the complete sandbox command without executing it. The agent defaults to codex.\n"},
 		{args: []string{"version", "-h"}, want: "Usage: blind version\n\nPrint the Blindfold, Go, and supported policy versions.\n"},
 	}
@@ -144,7 +144,7 @@ func TestHelpAndCommandArgumentErrorsAreLiteral(t *testing.T) {
 	}{
 		{args: []string{"help", "unknown"}, want: "blind: help accepts one command: init, codex, claude, opencode, explain, dry-run, or version\n"},
 		{args: []string{"--help", "extra"}, want: "blind: --help does not accept arguments\n"},
-		{args: []string{"explain", "extra"}, want: "blind: explain does not accept arguments\n"},
+		{args: []string{"explain", "extra"}, want: "blind: explain accepts one optional agent: codex, claude, or opencode\n"},
 	}
 	for _, test := range tests {
 		t.Run(strings.Join(test.args, " "), func(t *testing.T) {
@@ -834,7 +834,7 @@ Usage:
   blind codex [arguments...]
   blind claude [arguments...]
   blind opencode [arguments...]
-  blind explain
+  blind explain [agent]
   blind dry-run [agent] [arguments...]
   blind version
 
