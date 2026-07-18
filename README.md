@@ -56,20 +56,25 @@ blind init
 # equivalent from elsewhere: blind init /path/to/project
 ```
 
-`blind init` writes exact protected paths to `.blindfold.toml` through three
+`blind init` writes policy settings and exact paths to `.blindfold.toml` through five
 interactive steps:
 
 1. If `.env` exists, choose whether to protect it.
 2. If `.gitignore` exists, choose **Yes** to protect every currently matched
    path, **Custom** to select from the complete matched file and directory list,
    or **Manual** to import nothing from `.gitignore`.
-3. Browse the project tree. Use Up/Down to move, Right to enter a directory,
-   Left to return to its parent, Space to toggle file or directory checkboxes,
-   and Enter to submit all selections.
+3. Browse the project tree. Use Space to select a file or directory; the row
+   shows its access level. Left/Right cycles a selected row through `deny`,
+   `read-only`, and `read-write`. On an unselected directory, Right enters and
+   Left returns to its parent; Backspace always returns to the parent. Enter
+   submits all selections.
+4. Choose whether the agent may share the host network or receives an isolated
+   network namespace.
+5. In a Git repository, choose whether Git history remains visible.
 
 Git ignore rules remain hints rather than an automatic security policy: only
-the option chosen in step 2 is written. Selecting `.git` in the tree is allowed,
-but Blindfold warns that denying it disables Git inside the sandbox. The
+the option chosen in step 2 is written. `.git` is managed by step 5 rather than
+the file tree. The
 initializer refuses to overwrite an existing policy and never previews file
 contents.
 
@@ -125,6 +130,10 @@ A complete example using every configurable field is:
 ```toml
 version = 1
 
+[settings]
+network = "isolated"
+git_history = "hidden"
+
 [[paths]]
 path = ".env"
 access = "deny"
@@ -148,7 +157,15 @@ reason = "external build cache"
 | Field | Required | Allowed values | Meaning |
 | --- | --- | --- | --- |
 | `version` | Yes | `1` | Policy format version. Any other version is rejected. |
+| `settings` | No | `[settings]` table | Basic sandbox and repository behavior. Each omitted setting uses its compatibility default. |
 | `paths` | No | Repeated `[[paths]]` tables | Exact file or directory rules. An empty list is valid; Blindfold still applies its implicit host-control denies and protects the active policy. |
+
+### `[settings]` fields
+
+| Field | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `network` | No | `"shared"` | `"shared"` retains the host network namespace. `"isolated"` creates a private network namespace and does not add network interfaces. |
+| `git_history` | No | `"visible"` | `"visible"` keeps ordinary Git behavior. `"hidden"` denies `.git` and discovered external worktree or submodule metadata, disabling repository-history operations inside Blindfold. |
 
 ### `[[paths]]` fields
 
@@ -219,7 +236,8 @@ and final effective mounts before launch.
 
 Ordinary Git works when the root repository's `.git` is not denied, including
 the supported Git-file indirection used by linked worktrees and submodules.
-Selecting `.git` as a deny path hides the repository history and disables Git
+Setting `git_history = "hidden"` or explicitly denying `.git` hides the
+repository history and disables Git
 operations such as `git log` and `git show` inside Blindfold. Safe mediated
 commits with hidden history are not part of the MVP. Nested repositories that
 already live inside the project mount remain usable unless separately denied.
@@ -321,8 +339,10 @@ protection against:
 - safe Git commits while `.git` is denied; or
 - hidden-test execution that conceals test source or results.
 
-The host network namespace is intentionally retained for compatibility. Network
-is neither disabled nor mediated. Host D-Bus, systemd-user, Docker, Podman,
+The host network namespace is retained when `network = "shared"`; network
+traffic is neither filtered nor mediated in that mode. With `network =
+"isolated"`, Bubblewrap creates a private network namespace without configured
+interfaces. Host D-Bus, systemd-user, Docker, Podman,
 SSH-agent, and similar discovered control sockets are blocked, but that does not
 expand the guarantee beyond the documented filesystem boundary.
 
