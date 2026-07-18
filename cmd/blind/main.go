@@ -26,6 +26,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 type commandDependencies struct {
+	stdin            io.Reader
 	initProject      func(string, io.Reader, io.Writer, io.Writer) error
 	getwd            func() (string, error)
 	evalSymlinks     func(string) (string, error)
@@ -47,6 +48,7 @@ type commandDependencies struct {
 
 func productionDependencies() commandDependencies {
 	return commandDependencies{
+		stdin:            os.Stdin,
 		initProject:      initui.Run,
 		getwd:            os.Getwd,
 		evalSymlinks:     filepath.EvalSymlinks,
@@ -74,10 +76,28 @@ func runWithDependencies(args []string, stdout, stderr io.Writer, dependencies c
 	}
 
 	switch args[0] {
-	case "help", "-h", "--help":
+	case "-h", "--help":
+		if len(args) != 1 {
+			fmt.Fprintf(stderr, "blind: %s does not accept arguments\n", args[0])
+			return 2
+		}
 		writeUsage(stdout)
 		return 0
+	case "help":
+		if len(args) == 1 {
+			writeUsage(stdout)
+			return 0
+		}
+		if len(args) != 2 || !writeCommandUsage(stdout, args[1]) {
+			fmt.Fprintln(stderr, "blind: help accepts one command: init, codex, explain, dry-run, or version")
+			return 2
+		}
+		return 0
 	case "version":
+		if isHelpRequest(args[1:]) {
+			writeCommandUsage(stdout, "version")
+			return 0
+		}
 		if len(args) != 1 {
 			fmt.Fprintln(stderr, "blind: version does not accept arguments")
 			return 2
@@ -86,12 +106,20 @@ func runWithDependencies(args []string, stdout, stderr io.Writer, dependencies c
 		fmt.Fprintf(stdout, "blind %s (%s, policy version %d)\n", buildVersion, runtime.Version(), policy.CurrentVersion)
 		return 0
 	case "codex":
+		if isHelpRequest(args[1:]) {
+			writeCommandUsage(stdout, "codex")
+			return 0
+		}
 		if err := runCodex(args[1:], stderr, dependencies); err != nil {
 			fmt.Fprintf(stderr, "blind: %v\n", err)
 			return commandExitCode(err)
 		}
 		return 0
 	case "init":
+		if isHelpRequest(args[1:]) {
+			writeCommandUsage(stdout, "init")
+			return 0
+		}
 		if len(args) > 2 {
 			fmt.Fprintln(stderr, "blind: init accepts at most one project argument")
 			return 2
@@ -100,15 +128,22 @@ func runWithDependencies(args []string, stdout, stderr io.Writer, dependencies c
 		if len(args) == 2 {
 			project = args[1]
 		}
-		if err := dependencies.initProject(project, os.Stdin, stdout, stderr); err != nil {
+		if err := dependencies.initProject(project, dependencies.stdin, stdout, stderr); err != nil {
 			if errors.Is(err, initui.ErrCancelled) {
 				return 0
 			}
 			fmt.Fprintf(stderr, "blind: %v\n", err)
+			if errors.Is(err, exec.ErrNotFound) {
+				return 3
+			}
 			return 4
 		}
 		return 0
 	case "explain":
+		if isHelpRequest(args[1:]) {
+			writeCommandUsage(stdout, "explain")
+			return 0
+		}
 		if len(args) != 1 {
 			fmt.Fprintln(stderr, "blind: explain does not accept arguments")
 			return 2
@@ -119,6 +154,10 @@ func runWithDependencies(args []string, stdout, stderr io.Writer, dependencies c
 		}
 		return 0
 	case "dry-run":
+		if isHelpRequest(args[1:]) {
+			writeCommandUsage(stdout, "dry-run")
+			return 0
+		}
 		if err := runInspection(args[1:], true, stdout, stderr, dependencies); err != nil {
 			fmt.Fprintf(stderr, "blind: %v\n", err)
 			return commandExitCode(err)
@@ -129,6 +168,10 @@ func runWithDependencies(args []string, stdout, stderr io.Writer, dependencies c
 		writeUsage(stderr)
 		return 2
 	}
+}
+
+func isHelpRequest(args []string) bool {
+	return len(args) == 1 && (args[0] == "-h" || args[0] == "--help")
 }
 
 type commandError struct {
@@ -378,4 +421,19 @@ func writeUsage(output io.Writer) {
 
 Blindfold runs Codex with repository-selected paths made inaccessible.
 `)
+}
+
+func writeCommandUsage(output io.Writer, command string) bool {
+	usage := map[string]string{
+		"init":    "Usage: blind init [project]\n\nCreate .blindfold.toml using the interactive path selector.\n",
+		"codex":   "Usage: blind codex [arguments...]\n\nRun Codex inside the Blindfold sandbox and forward all arguments unchanged.\n",
+		"explain": "Usage: blind explain\n\nDescribe the resolved policy and sandbox plan without launching Codex.\n",
+		"dry-run": "Usage: blind dry-run [codex arguments...]\n\nRender the complete sandbox command without executing it.\n",
+		"version": "Usage: blind version\n\nPrint the Blindfold, Go, and supported policy versions.\n",
+	}
+	text, ok := usage[command]
+	if ok {
+		fmt.Fprint(output, text)
+	}
+	return ok
 }

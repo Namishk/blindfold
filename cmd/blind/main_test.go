@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
 	"testing"
 
+	"blindfold/internal/initui"
 	"blindfold/internal/policy"
 	"blindfold/internal/sandbox"
 )
@@ -41,17 +44,193 @@ Blindfold runs Codex with repository-selected paths made inaccessible.
 	}
 }
 
+func TestCommandHelpDoesNotRequirePolicy(t *testing.T) {
+	tests := []struct {
+		args []string
+		want string
+	}{
+		{args: []string{"help", "init"}, want: "Usage: blind init [project]\n\nCreate .blindfold.toml using the interactive path selector.\n"},
+		{args: []string{"codex", "--help"}, want: "Usage: blind codex [arguments...]\n\nRun Codex inside the Blindfold sandbox and forward all arguments unchanged.\n"},
+		{args: []string{"explain", "-h"}, want: "Usage: blind explain\n\nDescribe the resolved policy and sandbox plan without launching Codex.\n"},
+		{args: []string{"dry-run", "--help"}, want: "Usage: blind dry-run [codex arguments...]\n\nRender the complete sandbox command without executing it.\n"},
+		{args: []string{"version", "-h"}, want: "Usage: blind version\n\nPrint the Blindfold, Go, and supported policy versions.\n"},
+	}
+	for _, test := range tests {
+		t.Run(strings.Join(test.args, " "), func(t *testing.T) {
+			var stdout bytes.Buffer
+			var stderr bytes.Buffer
+			exitCode := runWithDependencies(test.args, &stdout, &stderr, commandDependencies{})
+			if exitCode != 0 || stdout.String() != test.want || stderr.String() != "" {
+				t.Fatalf("exit = %d, stdout = %q, stderr = %q", exitCode, stdout.String(), stderr.String())
+			}
+		})
+	}
+}
+
+func TestHelpAndCommandArgumentErrorsAreLiteral(t *testing.T) {
+	tests := []struct {
+		args []string
+		want string
+	}{
+		{args: []string{"help", "unknown"}, want: "blind: help accepts one command: init, codex, explain, dry-run, or version\n"},
+		{args: []string{"--help", "extra"}, want: "blind: --help does not accept arguments\n"},
+		{args: []string{"explain", "extra"}, want: "blind: explain does not accept arguments\n"},
+	}
+	for _, test := range tests {
+		t.Run(strings.Join(test.args, " "), func(t *testing.T) {
+			var stdout bytes.Buffer
+			var stderr bytes.Buffer
+			exitCode := runWithDependencies(test.args, &stdout, &stderr, commandDependencies{})
+			if exitCode != 2 || stdout.Len() != 0 || stderr.String() != test.want {
+				t.Fatalf("exit = %d, stdout = %q, stderr = %q", exitCode, stdout.String(), stderr.String())
+			}
+		})
+	}
+}
+
+func TestDisposableProjectCLIWorkflow(t *testing.T) {
+	project := t.TempDir()
+	secretPath := filepath.Join(project, "secret.txt")
+	if err := os.WriteFile(secretPath, []byte("smoke-secret-must-not-appear"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	codexHome := filepath.Join(project, ".codex-state")
+	if err := os.Mkdir(codexHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	runnerCalls := 0
+	var launched sandbox.Plan
+	runnerSentinel := errors.New("sentinel: fake runner did not exec")
+	dependencies := productionDependencies()
+	dependencies.stdin = strings.NewReader("")
+	dependencies.initProject = func(selectedProject string, _ io.Reader, _, _ io.Writer) error {
+		if selectedProject != project {
+			t.Fatalf("init project = %q, want %q", selectedProject, project)
+		}
+		const contents = `version = 1
+
+[[paths]]
+path = "secret.txt"
+access = "deny"
+
+[[paths]]
+path = "optional-missing"
+access = "deny"
+optional = true
+`
+		return os.WriteFile(filepath.Join(selectedProject, ".blindfold.toml"), []byte(contents), 0o644)
+	}
+	dependencies.getwd = func() (string, error) { return project, nil }
+	dependencies.userHomeDir = func() (string, error) { return project, nil }
+	dependencies.lookupEnv = func(string) (string, bool) { return "", false }
+	dependencies.discoverControls = func() ([]sandbox.ControlTarget, error) { return nil, nil }
+	dependencies.discoverGit = func(string, sandbox.GitMode) (sandbox.GitMetadata, error) { return sandbox.GitMetadata{}, nil }
+	preflight := func() (sandbox.PreflightResult, error) {
+		return sandbox.PreflightResult{BubblewrapExecutable: "/fake/bwrap", CodexExecutable: "/fake/codex", CodexHome: codexHome}, nil
+	}
+	dependencies.checkPreflight = preflight
+	dependencies.inspectPreflight = preflight
+	dependencies.runPlan = func(plan sandbox.Plan) error {
+		runnerCalls++
+		launched = plan
+		return runnerSentinel
+	}
+
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	if exitCode := runWithDependencies([]string{"init", project}, &stdout, &stderr, dependencies); exitCode != 0 {
+		t.Fatalf("init exit = %d, stdout = %q, stderr = %q", exitCode, stdout.String(), stderr.String())
+	}
+	if _, err := policy.Load(filepath.Join(project, ".blindfold.toml")); err != nil {
+		t.Fatalf("load initialized policy: %v", err)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if exitCode := runWithDependencies([]string{"explain"}, &stdout, &stderr, dependencies); exitCode != 0 {
+		t.Fatalf("explain exit = %d, stderr = %q", exitCode, stderr.String())
+	}
+	if runnerCalls != 0 || !strings.Contains(stdout.String(), "Policy: "+filepath.Join(project, ".blindfold.toml")) || strings.Contains(stdout.String(), "smoke-secret-must-not-appear") {
+		t.Fatalf("explain runner calls = %d, stdout = %q", runnerCalls, stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "blind: warning:") {
+		t.Fatalf("explain stderr = %q, want optional-path warning", stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	forwarded := []string{"exec", "two words", "$LITERAL"}
+	if exitCode := runWithDependencies(append([]string{"dry-run"}, forwarded...), &stdout, &stderr, dependencies); exitCode != 0 {
+		t.Fatalf("dry-run exit = %d, stderr = %q", exitCode, stderr.String())
+	}
+	if runnerCalls != 0 || !strings.Contains(stdout.String(), "Command:") || strings.Contains(stdout.String(), "two words") || !strings.Contains(stderr.String(), "blind: warning:") {
+		t.Fatalf("dry-run runner calls = %d, stdout = %q, stderr = %q", runnerCalls, stdout.String(), stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	exitCode := runWithDependencies(append([]string{"codex"}, forwarded...), &stdout, &stderr, dependencies)
+	if exitCode != 4 || runnerCalls != 1 || !strings.Contains(stderr.String(), runnerSentinel.Error()) {
+		t.Fatalf("codex exit = %d, runner calls = %d, stderr = %q", exitCode, runnerCalls, stderr.String())
+	}
+	wantTail := append([]string{"--", "/fake/codex", "--dangerously-bypass-approvals-and-sandbox"}, forwarded...)
+	if len(launched.Args) < len(wantTail) || !reflect.DeepEqual(launched.Args[len(launched.Args)-len(wantTail):], wantTail) {
+		t.Fatalf("launched argv = %#v, want tail %#v", launched.Args, wantTail)
+	}
+}
+
 func TestInitDispatchesOptionalProject(t *testing.T) {
-	dependencies := commandDependencies{initProject: func(project string, _ io.Reader, stdout, stderr io.Writer) error {
-		if project != "project" || stdout == nil || stderr == nil {
+	input := strings.NewReader("yes\n")
+	dependencies := commandDependencies{initProject: func(project string, gotInput io.Reader, stdout, stderr io.Writer) error {
+		if project != "project" || gotInput != input || stdout == nil || stderr == nil {
 			t.Fatalf("init inputs = (%q, %v, %v)", project, stdout, stderr)
 		}
 		return nil
-	}}
+	}, stdin: input}
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	if exit := runWithDependencies([]string{"init", "project"}, &stdout, &stderr, dependencies); exit != 0 || stdout.Len() != 0 || stderr.Len() != 0 {
 		t.Fatalf("exit = %d, stdout = %q, stderr = %q", exit, stdout.String(), stderr.String())
+	}
+}
+
+func TestInitUsesInjectedInputAndCancellationSucceeds(t *testing.T) {
+	input := strings.NewReader("no\n")
+	dependencies := commandDependencies{
+		stdin: input,
+		initProject: func(_ string, got io.Reader, _, _ io.Writer) error {
+			if got != input {
+				t.Fatalf("input = %v, want injected reader", got)
+			}
+			return initui.ErrCancelled
+		},
+	}
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	if exitCode := runWithDependencies([]string{"init"}, &stdout, &stderr, dependencies); exitCode != 0 || stdout.Len() != 0 || stderr.Len() != 0 {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %q", exitCode, stdout.String(), stderr.String())
+	}
+}
+
+func TestInitFailureExitCategories(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want int
+	}{
+		{name: "missing dependency", err: fmt.Errorf("find fzf executable: %w", exec.ErrNotFound), want: 3},
+		{name: "pre-execution failure", err: errors.New("create policy: disk full"), want: 4},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			dependencies := commandDependencies{initProject: func(string, io.Reader, io.Writer, io.Writer) error { return test.err }}
+			var stderr bytes.Buffer
+			exitCode := runWithDependencies([]string{"init"}, io.Discard, &stderr, dependencies)
+			if exitCode != test.want || stderr.String() != "blind: "+test.err.Error()+"\n" {
+				t.Fatalf("exit = %d, stderr = %q", exitCode, stderr.String())
+			}
+		})
 	}
 }
 
