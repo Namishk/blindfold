@@ -211,6 +211,14 @@ func parseRecords(data []byte, root string) ([]string, error) {
 }
 
 func normalizePickerRecord(record, root string) (string, error) {
+	directoryMarker := string(filepath.Separator)
+	if strings.HasSuffix(record, directoryMarker) {
+		record = strings.TrimSuffix(record, directoryMarker)
+		if record == "" || strings.HasSuffix(record, directoryMarker) {
+			return "", fmt.Errorf("path has an invalid directory marker")
+		}
+	}
+
 	if filepath.IsAbs(record) {
 		if filepath.Clean(record) != record || filepath.Dir(record) != root {
 			return "", fmt.Errorf("absolute path is not a clean immediate child")

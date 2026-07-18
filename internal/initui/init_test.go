@@ -212,9 +212,25 @@ func TestInitRejectsNonImmediateOrMalformedSelections(t *testing.T) {
 
 func TestInitNormalizesAbsoluteImmediateChildSelection(t *testing.T) {
 	root := t.TempDir()
-	selected := filepath.Join(root, "secret file")
-	entries, err := parseRecords(append([]byte(selected), 0), root)
-	if err != nil || !reflect.DeepEqual(entries, []string{"secret file"}) {
+	for _, test := range []struct {
+		name      string
+		selection string
+	}{
+		{name: "file", selection: filepath.Join(root, "secret file")},
+		{name: "directory marker", selection: filepath.Join(root, "secret file") + string(filepath.Separator)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			entries, err := parseRecords(append([]byte(test.selection), 0), root)
+			if err != nil || !reflect.DeepEqual(entries, []string{"secret file"}) {
+				t.Fatalf("entries = %#v, error = %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestInitNormalizesRelativeDirectoryMarkerSelection(t *testing.T) {
+	entries, err := parseRecords([]byte("./secret\x00secret-two/\x00"), t.TempDir())
+	if err != nil || !reflect.DeepEqual(entries, []string{"secret", "secret-two"}) {
 		t.Fatalf("entries = %#v, error = %v", entries, err)
 	}
 }
@@ -229,6 +245,7 @@ func TestInitRejectsAbsoluteSelectionOutsidePickerBoundary(t *testing.T) {
 		{name: "root", path: root},
 		{name: "nested descendant", path: filepath.Join(root, "directory", "secret")},
 		{name: "unclean dot", path: filepath.Join(root, ".", "secret") + string(filepath.Separator) + ".." + string(filepath.Separator) + "secret"},
+		{name: "repeated directory marker", path: filepath.Join(root, "directory") + string(filepath.Separator) + string(filepath.Separator)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			entries, err := parseRecords(append([]byte(test.path), 0), root)
@@ -245,7 +262,7 @@ func TestInitRealFdOutputNormalizesToImmediateChildren(t *testing.T) {
 		t.Skip("fd is not installed")
 	}
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "fake-secret.txt"), []byte("fake"), 0o600); err != nil {
+	if err := os.Mkdir(filepath.Join(root, "fake-secret"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	args := []string{"--hidden", "--no-ignore", "--max-depth", "1", "--exclude", ".git", "--print0", ".", root}
@@ -257,8 +274,8 @@ func TestInitRealFdOutputNormalizesToImmediateChildren(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(entries, []string{"fake-secret.txt"}) {
-		t.Fatalf("entries = %#v, want fake-secret.txt", entries)
+	if !reflect.DeepEqual(entries, []string{"fake-secret"}) {
+		t.Fatalf("entries = %#v, want fake-secret", entries)
 	}
 }
 
