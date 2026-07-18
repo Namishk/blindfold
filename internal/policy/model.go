@@ -27,3 +27,32 @@ type ResolvedPathRule struct {
 	AbsolutePath  string
 	CanonicalPath string
 }
+
+type TargetKind string
+
+const (
+	TargetKindFile      TargetKind = "file"
+	TargetKindDirectory TargetKind = "directory"
+)
+
+type RuleOrigin string
+
+const (
+	RuleOriginExplicit  RuleOrigin = "explicit"
+	RuleOriginImplicit  RuleOrigin = "implicit"
+	RuleOriginCoalesced RuleOrigin = "coalesced"
+	RuleOriginPolicy    RuleOrigin = "policy"
+)
+
+type EffectiveRule struct {
+	Rule          PathRule
+	AbsolutePath  string
+	CanonicalPath string
+	TargetKind    TargetKind
+	RuleOrigin    RuleOrigin
+}
+
+type EffectivePolicy struct {
+	Rules    []EffectiveRule
+	Warnings []string
+}
