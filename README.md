@@ -113,6 +113,108 @@ The default host filesystem view is read-only. The project and explicit
 `read-write` paths are overmounted writable, deny mounts are applied last, and
 the active `.blindfold.toml` is readable but not writable in the sandbox.
 
+## Policy configuration reference
+
+Blindfold reads the nearest `.blindfold.toml` found in the current directory or
+one of its parents. The file must be a regular file. Unknown fields, missing
+required fields, unsupported values, and invalid combinations stop launch; they
+are never silently ignored.
+
+A complete example using every configurable field is:
+
+```toml
+version = 1
+
+[[paths]]
+path = ".env"
+access = "deny"
+optional = true
+reason = "local application credentials"
+
+[[paths]]
+path = "docs/reference"
+access = "read-only"
+reason = "agent may inspect but not modify reference material"
+
+[[paths]]
+path = "$SHARED_BUILD_CACHE"
+access = "read-write"
+optional = false
+reason = "external build cache"
+```
+
+### Top-level fields
+
+| Field | Required | Allowed values | Meaning |
+| --- | --- | --- | --- |
+| `version` | Yes | `1` | Policy format version. Any other version is rejected. |
+| `paths` | No | Repeated `[[paths]]` tables | Exact file or directory rules. An empty list is valid; Blindfold still applies its implicit host-control denies and protects the active policy. |
+
+### `[[paths]]` fields
+
+| Field | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `path` | Yes | None | Exact file or directory target. It must be non-empty and cannot contain a NUL byte. Resolution rules are described below. |
+| `access` | Yes | None | One of `"deny"`, `"read-only"`, or `"read-write"`. |
+| `optional` | No | `false` | If `true`, an absent resolved target produces a warning and is skipped. It does not protect a target created later; restart Blindfold after creating it. |
+| `reason` | No | `""` | Human-readable explanation shown by inspection output. It does not change enforcement. |
+
+Access values have these effects:
+
+- `deny` replaces a file with an inaccessible file mount or a directory with an
+  inaccessible read-only directory mount. Contents and future descendants of a
+  denied directory cannot be traversed from inside the sandbox.
+- `read-only` explicitly exposes the canonical target without write access.
+  This is useful for documenting intent and for paths that interact with more
+  specific rules.
+- `read-write` overmounts the canonical file or directory writable. Use this to
+  grant access outside the project or to document a writable project path. The
+  project root itself is already writable.
+
+### Path forms and expansion
+
+Relative paths are resolved from the directory containing `.blindfold.toml`.
+Absolute paths are accepted. Blindfold also supports:
+
+- `~` and `~/path`, expanded from the current user's home directory;
+- a complete environment-variable reference such as `$CACHE_DIR` or
+  `${CACHE_DIR}`, when its value is a non-empty absolute path.
+
+Environment variables cannot be embedded inside another path. Blindfold does
+not evaluate shell expressions, globs, braces, command substitution, quoting,
+or pipelines. Examples such as `$HOME/cache`, `secrets/*`, `{one,two}`, and
+`$(command)` are rejected instead of interpreted.
+
+Every existing target is resolved through symlinks before validation and
+enforcement. Two different configured paths that resolve to the same canonical
+target are duplicates and are rejected. `optional = true` only handles a target
+that is absent after ordinary path resolution; it does not make an unset or
+relative environment variable acceptable, and it does not suppress other path
+errors.
+
+### Rule composition and rejected configurations
+
+Blindfold orders restrictions by strength: `deny` is stronger than
+`read-only`, which is stronger than `read-write`. Parent and child rules must
+not weaken that ordering. In particular:
+
+- a child below a denied parent is rejected as redundant;
+- a child cannot be more permissive than its configured parent;
+- duplicate canonical targets are rejected;
+- `/`, `/proc`, and `/dev` cannot be explicit targets;
+- the project root cannot be `deny` or `read-only`;
+- a denied path cannot contain the project root or the active policy file;
+- a user rule cannot weaken an implicit deny for host control sockets or other
+  protected runtime controls;
+- the active `.blindfold.toml` may only be explicitly `read-only`; when omitted,
+  Blindfold adds that protection automatically.
+
+`read-only` and `read-write` require a regular file or directory. `deny` also
+supports other existing filesystem object types because enforcement replaces
+the target rather than exposing it. Use `blind explain [agent]` to inspect
+expanded paths, canonical targets, skipped optional rules, implicit controls,
+and final effective mounts before launch.
+
 ### Git behavior
 
 Ordinary Git works when the root repository's `.git` is not denied, including
