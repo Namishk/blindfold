@@ -2,27 +2,9 @@
 
 set -euo pipefail
 
-readonly OS_RELEASE_FILE="${BLINDFOLD_OS_RELEASE_FILE:-/etc/os-release}"
-
 fail() {
     printf 'blind installer: %s\n' "$*" >&2
     exit 1
-}
-
-is_fedora() {
-    [[ -r "$OS_RELEASE_FILE" ]] || fail "cannot read operating-system information at $OS_RELEASE_FILE"
-
-    local id=""
-    while IFS='=' read -r key value; do
-        if [[ "$key" == "ID" ]]; then
-            value="${value%\"}"
-            value="${value#\"}"
-            id="$value"
-            break
-        fi
-    done < "$OS_RELEASE_FILE"
-
-    [[ "$id" == "fedora" ]] || fail "Fedora is required; found ${id:-unknown operating system}"
 }
 
 missing_commands=()
@@ -40,9 +22,11 @@ record_missing_command() {
     fi
 }
 
-is_fedora
 record_missing_command bwrap bubblewrap
-record_missing_command fd fd-find
+if ! command -v fd >/dev/null 2>&1 && ! command -v fdfind >/dev/null 2>&1; then
+    missing_commands+=("fd/fdfind")
+    missing_packages+=("fd")
+fi
 record_missing_command fzf fzf
 record_missing_command codex
 record_missing_command go
@@ -60,12 +44,38 @@ if ! command -v codex >/dev/null 2>&1; then
 fi
 
 if ((${#missing_packages[@]} > 0)); then
-    command -v dnf >/dev/null 2>&1 || fail "dnf is required to install Fedora packages: ${missing_packages[*]}"
-    command -v sudo >/dev/null 2>&1 || fail "sudo is required to install Fedora packages: ${missing_packages[*]}"
+    package_manager=""
+    install_args=()
+    resolved_packages=()
+    if command -v apt-get >/dev/null 2>&1; then
+        package_manager="apt-get"
+        install_args=(install)
+    elif command -v dnf >/dev/null 2>&1; then
+        package_manager="dnf"
+        install_args=(install)
+    elif command -v pacman >/dev/null 2>&1; then
+        package_manager="pacman"
+        install_args=(-S --needed)
+    elif command -v zypper >/dev/null 2>&1; then
+        package_manager="zypper"
+        install_args=(install)
+    else
+        fail "install these packages with your distribution's package manager: ${missing_packages[*]}"
+    fi
 
-    printf 'Blindfold needs Fedora packages: %s\n' "${missing_packages[*]}"
-    printf 'Command: sudo dnf install'
-    printf ' %s' "${missing_packages[@]}"
+    for package_name in "${missing_packages[@]}"; do
+        if [[ "$package_name" == "fd" && ( "$package_manager" == "apt-get" || "$package_manager" == "dnf" ) ]]; then
+            resolved_packages+=(fd-find)
+        else
+            resolved_packages+=("$package_name")
+        fi
+    done
+
+    command -v sudo >/dev/null 2>&1 || fail "sudo is required to install packages: ${resolved_packages[*]}"
+
+    printf 'Blindfold needs Linux packages: %s\n' "${resolved_packages[*]}"
+    printf 'Command: sudo %s' "$package_manager"
+    printf ' %s' "${install_args[@]}" "${resolved_packages[@]}"
     printf '\n'
     printf 'Run this command with sudo? [y/N] '
     read -r answer || answer=""
@@ -74,13 +84,15 @@ if ((${#missing_packages[@]} > 0)); then
         *) fail "installation cancelled; no changes were made" ;;
     esac
 
-    sudo dnf install "${missing_packages[@]}"
+    sudo "$package_manager" "${install_args[@]}" "${resolved_packages[@]}"
 
     remaining_packages=()
     command -v bwrap >/dev/null 2>&1 || remaining_packages+=(bubblewrap)
-    command -v fd >/dev/null 2>&1 || remaining_packages+=(fd-find)
+    if ! command -v fd >/dev/null 2>&1 && ! command -v fdfind >/dev/null 2>&1; then
+        remaining_packages+=(fd)
+    fi
     command -v fzf >/dev/null 2>&1 || remaining_packages+=(fzf)
-    ((${#remaining_packages[@]} == 0)) || fail "dnf completed but commands are still missing for: ${remaining_packages[*]}"
+    ((${#remaining_packages[@]} == 0)) || fail "$package_manager completed but commands are still missing for: ${remaining_packages[*]}"
 fi
 
 readonly REPOSITORY_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"

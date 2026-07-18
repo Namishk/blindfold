@@ -78,13 +78,15 @@ run_installer() {
     set -e
 }
 
-test_non_fedora_is_rejected_before_mutation() {
+test_unknown_distribution_with_prerequisites_is_supported() {
     new_fixture
-    printf 'ID=ubuntu\n' > "${fixture}/os-release"
+    printf 'ID=custom-linux\n' > "${fixture}/os-release"
+    for command_name in bwrap fd fzf codex; do add_command "$command_name"; done
+    add_successful_go
     run_installer
-    [[ $status -ne 0 ]] || fail "non-Fedora fixture unexpectedly succeeded"
-    assert_contains "$output" "Fedora is required; found ubuntu"
-    assert_no_publish_mutation
+    [[ $status -eq 0 ]] || fail "distribution-neutral installation failed: $output"
+    assert_contains "$output" "Installed Blindfold"
+    assert_no_installer_artifacts
     rm -rf "$fixture"
 }
 
@@ -92,7 +94,7 @@ test_all_missing_are_reported_before_mutation() {
     new_fixture
     run_installer
     [[ $status -ne 0 ]] || fail "missing prerequisites unexpectedly succeeded"
-    assert_contains "$output" "Missing prerequisites: bwrap fd fzf codex go"
+    assert_contains "$output" "Missing prerequisites: bwrap fd/fdfind fzf codex go"
     assert_no_publish_mutation
     rm -rf "$fixture"
 }
@@ -129,11 +131,46 @@ test_partial_missing_list_and_cancellation_do_not_mutate() {
 
     run_installer $'n\n'
     [[ $status -ne 0 ]] || fail "cancelled installation unexpectedly succeeded"
-    assert_contains "$output" "Missing prerequisites: fd"
+    assert_contains "$output" "Missing prerequisites: fd/fdfind"
     assert_contains "$output" "Command: sudo dnf install fd-find"
     [[ "$output" != *"Command: sudo dnf install bubblewrap"* ]] || fail "displayed an extra package"
     assert_contains "$output" "installation cancelled; no changes were made"
     assert_no_publish_mutation
+    rm -rf "$fixture"
+}
+
+test_major_package_manager_commands() {
+    local manager expected_command
+    for manager in apt-get pacman zypper; do
+        new_fixture
+        for command_name in bwrap fzf codex; do add_command "$command_name"; done
+        add_successful_go
+        add_command "$manager"
+        make_executable "${fake_bin}/sudo" 'printf "%s\n" "$*" >> "$BLINDFOLD_TEST_SUDO_CALLS"'
+        case "$manager" in
+            apt-get) expected_command="sudo apt-get install fd-find" ;;
+            pacman) expected_command="sudo pacman -S --needed fd" ;;
+            zypper) expected_command="sudo zypper install fd" ;;
+        esac
+
+        run_installer $'n\n'
+        [[ $status -ne 0 ]] || fail "$manager cancellation unexpectedly succeeded"
+        assert_contains "$output" "Command: $expected_command"
+        assert_contains "$output" "installation cancelled; no changes were made"
+        assert_no_publish_mutation
+        rm -rf "$fixture"
+    done
+}
+
+test_debian_fdfind_satisfies_prerequisite() {
+    new_fixture
+    printf 'ID=debian\n' > "${fixture}/os-release"
+    for command_name in bwrap fdfind fzf codex; do add_command "$command_name"; done
+    add_successful_go
+    run_installer
+    [[ $status -eq 0 ]] || fail "fdfind prerequisite was rejected: $output"
+    [[ "$output" != *"Missing prerequisites"* ]] || fail "fdfind was reported missing"
+    assert_no_installer_artifacts
     rm -rf "$fixture"
 }
 
@@ -313,11 +350,13 @@ test_publication_move_failure_restores_previous_binary() {
     rm -rf "$fixture"
 }
 
-test_non_fedora_is_rejected_before_mutation
+test_unknown_distribution_with_prerequisites_is_supported
 test_all_missing_are_reported_before_mutation
 test_missing_go_is_rejected_before_mutation
 test_missing_codex_is_never_installed_or_configured
 test_partial_missing_list_and_cancellation_do_not_mutate
+test_major_package_manager_commands
+test_debian_fdfind_satisfies_prerequisite
 test_approved_install_uses_one_exact_sudo_call_then_builds
 test_build_failure_preserves_existing_binary_and_cleans_temp
 test_cleanup_failure_is_reported_as_failure
