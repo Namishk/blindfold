@@ -91,6 +91,24 @@ func TestInitPicksRootAndImmediateChildrenWithExactNULArguments(t *testing.T) {
 	}
 }
 
+func TestInitUsesDebianFdfindExecutable(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "secret"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeProcess{
+		paths:   map[string]string{"fdfind": "/usr/bin/fdfind", "fzf": "/usr/bin/fzf"},
+		outputs: [][]byte{[]byte("secret\x00"), []byte("secret\x00")},
+		errors:  make([]error, 2),
+	}
+	if err := run(root, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}, fake); err != nil {
+		t.Fatal(err)
+	}
+	if fake.calls[0].name != "/usr/bin/fdfind" {
+		t.Fatalf("enumerator = %q, want /usr/bin/fdfind", fake.calls[0].name)
+	}
+}
+
 func TestInitOffersEnvProtectionBeforePathSelection(t *testing.T) {
 	for _, test := range []struct {
 		name      string

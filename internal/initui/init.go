@@ -59,9 +59,9 @@ func run(project string, input io.Reader, output, warnings io.Writer, process Pr
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("inspect policy destination %s: %w", destination, err)
 	}
-	fd, err := process.LookPath("fd")
+	fd, err := lookPathAny(process, "fd", "fdfind")
 	if err != nil {
-		return fmt.Errorf("find fd executable: %w", err)
+		return fmt.Errorf("find fd or fdfind executable: %w", err)
 	}
 	fzf, err := process.LookPath("fzf")
 	if err != nil {
@@ -205,6 +205,18 @@ func run(project string, input io.Reader, output, warnings io.Writer, process Pr
 		return err
 	}
 	return createPolicy(destination, rules)
+}
+
+func lookPathAny(process Process, names ...string) (string, error) {
+	var lookupErrors []error
+	for _, name := range names {
+		path, err := process.LookPath(name)
+		if err == nil {
+			return path, nil
+		}
+		lookupErrors = append(lookupErrors, fmt.Errorf("%s: %w", name, err))
+	}
+	return "", errors.Join(lookupErrors...)
 }
 
 func compactDeniedPaths(root string, paths []string) ([]string, error) {
