@@ -291,6 +291,23 @@ func TestBuildBubblewrapPlanCompilesExactArgumentsAndExplanations(t *testing.T) 
 	}
 }
 
+func TestBuildAgentBubblewrapPlanUsesAgentSpecificLaunchArguments(t *testing.T) {
+	fixture := newPlanFixture(t)
+	effective := validatePlanPolicy(t, fixture, nil, nil)
+	logical, err := BuildPlan("/usr/bin/bwrap", fixture.project, fixture.codexHome, effective)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := BuildAgentBubblewrapPlan(logical, "/usr/bin/claude", fixture.project, []string{"--dangerously-skip-permissions"}, []string{"hello"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTail := []string{"--chdir", fixture.project, "--", "/usr/bin/claude", "--dangerously-skip-permissions", "hello"}
+	if !reflect.DeepEqual(plan.Args[len(plan.Args)-len(wantTail):], wantTail) {
+		t.Fatalf("argv tail = %#v, want %#v", plan.Args[len(plan.Args)-len(wantTail):], wantTail)
+	}
+}
+
 func TestBuildBubblewrapPlanClosesDescriptorsAndReturnsZeroPlanOnFailure(t *testing.T) {
 	fixture := newPlanFixture(t)
 	first := fixture.file(t, "deny-first")

@@ -48,11 +48,19 @@ const linuxOPath = 0x200000
 // BuildBubblewrapPlan compiles a validated logical plan into an argv and file
 // descriptor set suitable for exec.Cmd.
 func BuildBubblewrapPlan(logical Plan, codexExecutable, workingDirectory string, codexArgs []string, gitTargets []GitTarget) (Plan, error) {
-	return buildBubblewrapPlan(logical, codexExecutable, workingDirectory, codexArgs, gitTargets, os.OpenFile)
+	return BuildAgentBubblewrapPlan(logical, codexExecutable, workingDirectory, []string{"--dangerously-bypass-approvals-and-sandbox"}, codexArgs, gitTargets)
+}
+
+func BuildAgentBubblewrapPlan(logical Plan, agentExecutable, workingDirectory string, launchArgs, agentArgs []string, gitTargets []GitTarget) (Plan, error) {
+	return buildAgentBubblewrapPlan(logical, agentExecutable, workingDirectory, launchArgs, agentArgs, gitTargets, os.OpenFile)
 }
 
 func buildBubblewrapPlan(logical Plan, codexExecutable, workingDirectory string, codexArgs []string, gitTargets []GitTarget, open denyFileOpener) (Plan, error) {
-	if err := validateCompilerInputs(logical, codexExecutable, workingDirectory); err != nil {
+	return buildAgentBubblewrapPlan(logical, codexExecutable, workingDirectory, []string{"--dangerously-bypass-approvals-and-sandbox"}, codexArgs, gitTargets, open)
+}
+
+func buildAgentBubblewrapPlan(logical Plan, agentExecutable, workingDirectory string, launchArgs, agentArgs []string, gitTargets []GitTarget, open denyFileOpener) (Plan, error) {
+	if err := validateCompilerInputs(logical, agentExecutable, workingDirectory); err != nil {
 		return Plan{}, err
 	}
 	writableGit, deniedGit, err := validateGitTargets(gitTargets, logical.Mounts)
@@ -203,8 +211,9 @@ func buildBubblewrapPlan(logical Plan, codexExecutable, workingDirectory string,
 	if len(deferredWritable) > deferredBeforePolicy {
 		emitDeferredBind(deferredWritable[len(deferredWritable)-1])
 	}
-	args = append(args, "--chdir", workingDirectory, "--", codexExecutable, "--dangerously-bypass-approvals-and-sandbox")
-	args = append(args, codexArgs...)
+	args = append(args, "--chdir", workingDirectory, "--", agentExecutable)
+	args = append(args, launchArgs...)
+	args = append(args, agentArgs...)
 	compiled.Args = args
 	return compiled, nil
 }
