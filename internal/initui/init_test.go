@@ -231,6 +231,25 @@ func TestInitCompactsChildrenCoveredBySelectedDirectory(t *testing.T) {
 	}
 }
 
+func TestCreatePolicyPreservesSelectedAccessLevels(t *testing.T) {
+	destination := filepath.Join(t.TempDir(), policyName)
+	rules := []policy.PathRule{
+		{Path: "private", Access: policy.AccessDeny},
+		{Path: "reference", Access: policy.AccessReadOnly},
+		{Path: "cache", Access: policy.AccessReadWrite},
+	}
+	if err := createPolicyRules(destination, rules, os.Link); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := policy.Load(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(loaded.Paths, rules) {
+		t.Fatalf("rules = %#v, want %#v", loaded.Paths, rules)
+	}
+}
+
 func TestInitCancellationCreatesNoPolicy(t *testing.T) {
 	root := t.TempDir()
 	fake := &fakeProcess{paths: map[string]string{"fd": "/fd", "fzf": "/fzf"}, outputs: [][]byte{nil, nil}, errors: make([]error, 2)}

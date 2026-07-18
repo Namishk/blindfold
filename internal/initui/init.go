@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"unicode/utf8"
+
+	"blindfold/internal/policy"
 )
 
 const policyName = ".blindfold.toml"
@@ -121,10 +123,16 @@ func run(project string, input io.Reader, output, warnings io.Writer, process Pr
 	}
 
 	var selected []string
+	treeAccess := make(map[string]policy.Access)
 	usedTreeBrowser := false
 	if inputFile, ok := input.(*os.File); ok && isTerminal(inputFile) {
 		usedTreeBrowser = true
-		selected, err = browseProjectTree(reader, inputFile, output, root)
+		treeSelected, browseErr := browseProjectTree(reader, inputFile, output, root)
+		err = browseErr
+		for _, rule := range treeSelected {
+			selected = append(selected, rule.path)
+			treeAccess[rule.path] = rule.access
+		}
 	} else {
 		selected, err = pick(process, fd, fzf, root, warnings)
 	}
@@ -144,7 +152,6 @@ func run(project string, input io.Reader, output, warnings io.Writer, process Pr
 			if _, err := os.Lstat(absolute); err != nil {
 				return fmt.Errorf("inspect selected path %s: %w", absolute, err)
 			}
-			rules = append(rules, entry)
 			continue
 		}
 		absolute, joinErr := immediateChild(root, entry)
@@ -191,7 +198,7 @@ func run(project string, input io.Reader, output, warnings io.Writer, process Pr
 			rules = append(rules, ".git")
 		}
 	}
-	if usedTreeBrowser && containsPath(rules, ".git") {
+	if usedTreeBrowser && (containsPath(rules, ".git") || treeAccess[".git"] == policy.AccessDeny) {
 		if _, err := fmt.Fprintln(warnings, "blind: warning: denying .git disables Git inside Blindfold until mediation exists"); err != nil {
 			return fmt.Errorf("write Git warning: %w", err)
 		}
@@ -204,7 +211,25 @@ func run(project string, input io.Reader, output, warnings io.Writer, process Pr
 	if err != nil {
 		return err
 	}
-	return createPolicy(destination, rules)
+	configuredRules := make([]policy.PathRule, 0, len(rules)+len(treeAccess))
+	for _, path := range rules {
+		configuredRules = append(configuredRules, policy.PathRule{Path: path, Access: policy.AccessDeny})
+	}
+	for path, access := range treeAccess {
+		wasReplaced := false
+		for index := range configuredRules {
+			if configuredRules[index].Path == path {
+				configuredRules[index].Access = access
+				wasReplaced = true
+				break
+			}
+		}
+		if !wasReplaced {
+			configuredRules = append(configuredRules, policy.PathRule{Path: path, Access: access})
+		}
+	}
+	sort.Slice(configuredRules, func(left, right int) bool { return configuredRules[left].Path < configuredRules[right].Path })
+	return createPolicyRules(destination, configuredRules, os.Link)
 }
 
 func lookPathAny(process Process, names ...string) (string, error) {
@@ -532,6 +557,14 @@ func createPolicy(destination string, rules []string) (returnErr error) {
 }
 
 func createPolicyWithPublisher(destination string, rules []string, publish func(string, string) error) (returnErr error) {
+	configuredRules := make([]policy.PathRule, len(rules))
+	for index, path := range rules {
+		configuredRules[index] = policy.PathRule{Path: path, Access: policy.AccessDeny}
+	}
+	return createPolicyRules(destination, configuredRules, publish)
+}
+
+func createPolicyRules(destination string, rules []policy.PathRule, publish func(string, string) error) (returnErr error) {
 	temporary, err := os.CreateTemp(filepath.Dir(destination), ".blindfold.toml.tmp-*")
 	if err != nil {
 		return fmt.Errorf("create temporary policy beside %s: %w", destination, err)
@@ -555,11 +588,11 @@ func createPolicyWithPublisher(destination string, rules []string, publish func(
 		return fmt.Errorf("write temporary policy: %w", err)
 	}
 	for _, rule := range rules {
-		encoded, err := tomlString(rule)
+		encoded, err := tomlString(rule.Path)
 		if err != nil {
-			return fmt.Errorf("encode policy path %q: %w", rule, err)
+			return fmt.Errorf("encode policy path %q: %w", rule.Path, err)
 		}
-		if _, err := fmt.Fprintf(temporary, "\n[[paths]]\npath = %s\naccess = \"deny\"\n", encoded); err != nil {
+		if _, err := fmt.Fprintf(temporary, "\n[[paths]]\npath = %s\naccess = %q\n", encoded, rule.Access); err != nil {
 			return fmt.Errorf("write temporary policy: %w", err)
 		}
 	}

@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 
+	"blindfold/internal/policy"
+
 	"golang.org/x/term"
 )
 
@@ -18,11 +20,16 @@ type treeEntry struct {
 	isDir bool
 }
 
+type selectedPath struct {
+	path   string
+	access policy.Access
+}
+
 func isTerminal(file *os.File) bool {
 	return term.IsTerminal(int(file.Fd()))
 }
 
-func browseProjectTree(reader *bufio.Reader, input *os.File, output io.Writer, root string) (paths []string, returnErr error) {
+func browseProjectTree(reader *bufio.Reader, input *os.File, output io.Writer, root string) (paths []selectedPath, returnErr error) {
 	state, err := term.MakeRaw(int(input.Fd()))
 	if err != nil {
 		return nil, fmt.Errorf("start interactive path browser: %w", err)
@@ -35,10 +42,10 @@ func browseProjectTree(reader *bufio.Reader, input *os.File, output io.Writer, r
 	return browseTree(reader, output, root)
 }
 
-func browseTree(reader *bufio.Reader, output io.Writer, root string) ([]string, error) {
+func browseTree(reader *bufio.Reader, output io.Writer, root string) ([]selectedPath, error) {
 	current := root
 	cursor := 0
-	selected := make(map[string]struct{})
+	selected := make(map[string]policy.Access)
 	for {
 		entries, err := readTreeEntries(current)
 		if err != nil {
@@ -66,12 +73,23 @@ func browseTree(reader *bufio.Reader, output io.Writer, root string) ([]string, 
 			if cursor+1 < len(entries) {
 				cursor++
 			}
+		case "parent":
+			if current != root {
+				current = filepath.Dir(current)
+				cursor = 0
+			}
 		case "left":
+			if cycleSelectedAccess(entries, cursor, current, root, selected, -1) {
+				continue
+			}
 			if current != root {
 				current = filepath.Dir(current)
 				cursor = 0
 			}
 		case "right":
+			if cycleSelectedAccess(entries, cursor, current, root, selected, 1) {
+				continue
+			}
 			if len(entries) > 0 && entries[cursor].isDir {
 				current = filepath.Join(current, entries[cursor].name)
 				cursor = 0
@@ -88,14 +106,15 @@ func browseTree(reader *bufio.Reader, output io.Writer, root string) ([]string, 
 			if _, ok := selected[relative]; ok {
 				delete(selected, relative)
 			} else {
-				selected[relative] = struct{}{}
+				removeOverlappingSelections(selected, relative)
+				selected[relative] = policy.AccessDeny
 			}
 		case "enter":
-			paths := make([]string, 0, len(selected))
-			for path := range selected {
-				paths = append(paths, path)
+			paths := make([]selectedPath, 0, len(selected))
+			for path, access := range selected {
+				paths = append(paths, selectedPath{path: path, access: access})
 			}
-			sort.Strings(paths)
+			sort.Slice(paths, func(left, right int) bool { return paths[left].path < paths[right].path })
 			if _, err := fmt.Fprint(output, "\x1b[2J\x1b[H"); err != nil {
 				return nil, fmt.Errorf("clear path browser: %w", err)
 			}
@@ -104,6 +123,45 @@ func browseTree(reader *bufio.Reader, output io.Writer, root string) ([]string, 
 			return nil, ErrCancelled
 		}
 	}
+}
+
+func cycleSelectedAccess(entries []treeEntry, cursor int, current, root string, selected map[string]policy.Access, direction int) bool {
+	if len(entries) == 0 {
+		return false
+	}
+	relative, err := filepath.Rel(root, filepath.Join(current, entries[cursor].name))
+	if err != nil {
+		return false
+	}
+	relative = filepath.ToSlash(relative)
+	access, ok := selected[relative]
+	if !ok {
+		return false
+	}
+	levels := []policy.Access{policy.AccessDeny, policy.AccessReadOnly, policy.AccessReadWrite}
+	index := 0
+	for levelIndex, level := range levels {
+		if level == access {
+			index = levelIndex
+			break
+		}
+	}
+	index = (index + direction + len(levels)) % len(levels)
+	selected[relative] = levels[index]
+	return true
+}
+
+func removeOverlappingSelections(selected map[string]policy.Access, path string) {
+	for existing := range selected {
+		if isPathAncestor(existing, path) || isPathAncestor(path, existing) {
+			delete(selected, existing)
+		}
+	}
+}
+
+func isPathAncestor(ancestor, descendant string) bool {
+	relative, err := filepath.Rel(filepath.FromSlash(ancestor), filepath.FromSlash(descendant))
+	return err == nil && relative != "." && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
 }
 
 func readTreeEntries(directory string) ([]treeEntry, error) {
@@ -127,7 +185,7 @@ func readTreeEntries(directory string) ([]treeEntry, error) {
 	return entries, nil
 }
 
-func renderTree(output io.Writer, root, current string, entries []treeEntry, cursor int, selected map[string]struct{}) error {
+func renderTree(output io.Writer, root, current string, entries []treeEntry, cursor int, selected map[string]policy.Access) error {
 	relativeDirectory, err := filepath.Rel(root, current)
 	if err != nil {
 		return fmt.Errorf("render project directory: %w", err)
@@ -139,7 +197,7 @@ func renderTree(output io.Writer, root, current string, entries []treeEntry, cur
 	}
 	var screen strings.Builder
 	screen.WriteString("\x1b[2J\x1b[HStep 3/3: Select protected files and directories\r\n")
-	screen.WriteString("Up/Down move  Left/Right leave/enter directory  Space toggle  Enter submit  Ctrl-C cancel\r\n\r\n")
+	screen.WriteString("Up/Down move  Space toggle  Left/Right change selected access or navigate  Backspace parent  Enter submit  Ctrl-C cancel\r\n\r\n")
 	fmt.Fprintf(&screen, "Project %s\r\n", relativeDirectory)
 	if len(entries) == 0 {
 		screen.WriteString("  (empty directory)\r\n")
@@ -150,7 +208,8 @@ func renderTree(output io.Writer, root, current string, entries []treeEntry, cur
 			return fmt.Errorf("render project entry: %w", relErr)
 		}
 		checkbox := "[ ]"
-		if _, ok := selected[filepath.ToSlash(relative)]; ok {
+		access, ok := selected[filepath.ToSlash(relative)]
+		if ok {
 			checkbox = "[x]"
 		}
 		pointer := " "
@@ -161,7 +220,11 @@ func renderTree(output io.Writer, root, current string, entries []treeEntry, cur
 		if entry.isDir {
 			suffix = "/"
 		}
-		fmt.Fprintf(&screen, "%s %s %s%s\r\n", pointer, checkbox, entry.name, suffix)
+		accessLabel := ""
+		if ok {
+			accessLabel = "  <" + string(access) + ">"
+		}
+		fmt.Fprintf(&screen, "%s %s %s%s%s\r\n", pointer, checkbox, entry.name, suffix, accessLabel)
 	}
 	if _, err := io.WriteString(output, screen.String()); err != nil {
 		return fmt.Errorf("render path browser: %w", err)
@@ -177,6 +240,8 @@ func readTreeKey(reader *bufio.Reader) (string, error) {
 	switch key {
 	case 3:
 		return "cancel", nil
+	case 8, 127:
+		return "parent", nil
 	case ' ':
 		return "space", nil
 	case '\r', '\n':

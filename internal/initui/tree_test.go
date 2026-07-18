@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"blindfold/internal/policy"
 )
 
 func TestTreeBrowserSelectsAcrossDirectoryLevels(t *testing.T) {
@@ -22,17 +24,17 @@ func TestTreeBrowserSelectsAcrossDirectoryLevels(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "visible"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	input := bufio.NewReader(strings.NewReader("\x1b[C \x1b[D\x1b[B \r"))
+	input := bufio.NewReader(strings.NewReader("\x1b[C \x1b[C\x1b[C\x7f\x1b[B \r"))
 	var output bytes.Buffer
 	paths, err := browseTree(input, &output, root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"config/token", "visible"}
+	want := []selectedPath{{path: "config/token", access: policy.AccessReadWrite}, {path: "visible", access: policy.AccessDeny}}
 	if !reflect.DeepEqual(paths, want) {
 		t.Fatalf("paths = %#v, want %#v", paths, want)
 	}
-	if !strings.Contains(output.String(), "[x] token") || !strings.Contains(output.String(), "Step 3/3") {
+	if !strings.Contains(output.String(), "[x] token  <read-write>") || !strings.Contains(output.String(), "Step 3/3") {
 		t.Fatalf("browser output = %q", output.String())
 	}
 }
@@ -57,7 +59,7 @@ func TestTreeBrowserTogglesDirectoryCheckbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(paths, []string{"private"}) {
+	if !reflect.DeepEqual(paths, []selectedPath{{path: "private", access: policy.AccessDeny}}) {
 		t.Fatalf("paths = %#v, want private directory", paths)
 	}
 }
