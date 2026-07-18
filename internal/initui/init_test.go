@@ -135,6 +135,70 @@ func TestInitOffersEnvProtectionBeforePathSelection(t *testing.T) {
 	}
 }
 
+func TestInitImportsGitignoredPathsAccordingToChoice(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		decision      string
+		customOutput  []byte
+		wantPaths     []string
+		wantCallCount int
+	}{
+		{name: "all", decision: "1\n", wantPaths: []string{"cache", "cache/token", "visible"}, wantCallCount: 4},
+		{name: "custom", decision: "2\n", customOutput: []byte("cache/token\x00"), wantPaths: []string{"cache/token", "visible"}, wantCallCount: 5},
+		{name: "manual", decision: "3\n", wantPaths: []string{"visible"}, wantCallCount: 4},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("cache/\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(root, "cache"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "cache", "token"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "visible"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			outputs := [][]byte{
+				[]byte(filepath.Join(root, "cache") + "/\x00" + filepath.Join(root, "cache", "token") + "\x00"),
+				[]byte(filepath.Join(root, "cache") + "/\x00" + filepath.Join(root, "cache", "token") + "\x00"),
+			}
+			if test.customOutput != nil {
+				outputs = append(outputs, test.customOutput)
+			}
+			outputs = append(outputs, []byte("visible\x00"), []byte("visible\x00"))
+			fake := &fakeProcess{
+				paths:   map[string]string{"fd": "/fd", "fzf": "/fzf", "git": "/git"},
+				outputs: outputs,
+				errors:  make([]error, len(outputs)),
+			}
+			var output bytes.Buffer
+			if err := run(root, strings.NewReader(test.decision), &output, &bytes.Buffer{}, fake); err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := policy.Load(filepath.Join(root, policyName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			paths := make([]string, len(loaded.Paths))
+			for index, rule := range loaded.Paths {
+				paths[index] = rule.Path
+			}
+			if !reflect.DeepEqual(paths, test.wantPaths) {
+				t.Fatalf("paths = %#v, want %#v", paths, test.wantPaths)
+			}
+			if len(fake.calls) != test.wantCallCount {
+				t.Fatalf("process calls = %d, want %d", len(fake.calls), test.wantCallCount)
+			}
+			if !strings.Contains(output.String(), "Step 2/3: Protect paths matched by .gitignore?") {
+				t.Fatalf("output = %q, want .gitignore step", output.String())
+			}
+		})
+	}
+}
+
 func TestInitCancellationCreatesNoPolicy(t *testing.T) {
 	root := t.TempDir()
 	fake := &fakeProcess{paths: map[string]string{"fd": "/fd", "fzf": "/fzf"}, outputs: [][]byte{nil, nil}, errors: make([]error, 2)}

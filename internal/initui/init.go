@@ -37,6 +37,7 @@ func Run(project string, input io.Reader, output, warnings io.Writer) error {
 }
 
 func run(project string, input io.Reader, output, warnings io.Writer, process Process) error {
+	reader := bufio.NewReaderSize(input, 4096)
 	root, err := filepath.Abs(project)
 	if err != nil {
 		return fmt.Errorf("resolve project root %q: %w", project, err)
@@ -79,12 +80,43 @@ func run(project string, input io.Reader, output, warnings io.Writer, process Pr
 		if _, err := fmt.Fprint(output, "  1. Yes\n  2. No\nSelect [1]: "); err != nil {
 			return fmt.Errorf("write .env choices: %w", err)
 		}
-		protectEnv, err := readYesNoDecision(input, ".env")
+		protectEnv, err := readYesNoDecision(reader, ".env")
 		if err != nil {
 			return err
 		}
 		if protectEnv {
 			rules = append(rules, ".env")
+		}
+	}
+
+	gitignoreInfo, gitignoreErr := os.Lstat(filepath.Join(root, ".gitignore"))
+	if gitignoreErr != nil && !errors.Is(gitignoreErr, os.ErrNotExist) {
+		return fmt.Errorf("inspect .gitignore: %w", gitignoreErr)
+	}
+	if gitignoreErr == nil && gitignoreInfo.Mode().IsRegular() {
+		ignored, err := listIgnoredPaths(process, fd, root)
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintln(output, "Step 2/3: Protect paths matched by .gitignore?"); err != nil {
+			return fmt.Errorf("write .gitignore prompt: %w", err)
+		}
+		if _, err := fmt.Fprint(output, "  1. Yes (all ignored paths)\n  2. Custom\n  3. Manual (import nothing)\nSelect [3]: "); err != nil {
+			return fmt.Errorf("write .gitignore choices: %w", err)
+		}
+		choice, err := readGitignoreDecision(reader)
+		if err != nil {
+			return err
+		}
+		switch choice {
+		case gitignoreAll:
+			rules = append(rules, ignored...)
+		case gitignoreCustom:
+			custom, err := pickProjectPaths(process, fzf, root, ignored)
+			if err != nil {
+				return err
+			}
+			rules = append(rules, custom...)
 		}
 	}
 
@@ -133,7 +165,7 @@ func run(project string, input io.Reader, output, warnings io.Writer, process Pr
 		if _, err := fmt.Fprint(output, "Deny .git? [y/N] "); err != nil {
 			return fmt.Errorf("write Git prompt: %w", err)
 		}
-		denyGit, err := readGitDecision(input)
+		denyGit, err := readGitDecision(reader)
 		if err != nil {
 			return err
 		}
@@ -148,8 +180,7 @@ func run(project string, input io.Reader, output, warnings io.Writer, process Pr
 	return createPolicy(destination, rules)
 }
 
-func readYesNoDecision(input io.Reader, subject string) (bool, error) {
-	reader := bufio.NewReaderSize(input, 4096)
+func readYesNoDecision(reader *bufio.Reader, subject string) (bool, error) {
 	line, isPrefix, err := reader.ReadLine()
 	if isPrefix {
 		return false, fmt.Errorf("read %s decision: answer exceeds 4096 bytes", subject)
@@ -188,8 +219,7 @@ func pick(process Process, fd, fzf, root string, warnings io.Writer) ([]string, 
 	return parseRecords(selection, root)
 }
 
-func readGitDecision(input io.Reader) (bool, error) {
-	reader := bufio.NewReaderSize(input, 4096)
+func readGitDecision(reader *bufio.Reader) (bool, error) {
 	line, isPrefix, err := reader.ReadLine()
 	if isPrefix {
 		return false, fmt.Errorf("read Git decision: answer exceeds 4096 bytes")
@@ -199,6 +229,110 @@ func readGitDecision(input io.Reader) (bool, error) {
 	}
 	answer := strings.TrimSpace(string(line))
 	return strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes"), nil
+}
+
+type gitignoreChoice int
+
+const (
+	gitignoreAll gitignoreChoice = iota + 1
+	gitignoreCustom
+	gitignoreManual
+)
+
+func readGitignoreDecision(reader *bufio.Reader) (gitignoreChoice, error) {
+	line, isPrefix, err := reader.ReadLine()
+	if isPrefix {
+		return 0, fmt.Errorf("read .gitignore decision: answer exceeds 4096 bytes")
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return 0, fmt.Errorf("read .gitignore decision: %w", err)
+	}
+	switch strings.ToLower(strings.TrimSpace(string(line))) {
+	case "1", "y", "yes", "all":
+		return gitignoreAll, nil
+	case "2", "c", "custom":
+		return gitignoreCustom, nil
+	case "", "3", "m", "manual":
+		return gitignoreManual, nil
+	default:
+		return 0, fmt.Errorf("read .gitignore decision: choose 1 for Yes, 2 for Custom, or 3 for Manual")
+	}
+}
+
+func listIgnoredPaths(process Process, fd, root string) ([]string, error) {
+	git, err := process.LookPath("git")
+	if err != nil {
+		return nil, fmt.Errorf("find git executable for .gitignore: %w", err)
+	}
+	fdArgs := []string{"--hidden", "--no-ignore", "--exclude", ".git", "--exclude", policyName, "--print0", ".", root}
+	candidates, err := process.Run(fd, fdArgs, nil)
+	if err != nil {
+		return nil, fmt.Errorf("enumerate .gitignore candidates in %s with fd: %w", root, err)
+	}
+	ignored, err := process.Run(git, []string{"-C", root, "check-ignore", "--no-index", "--stdin", "-z"}, candidates)
+	if err != nil {
+		var exitErr interface{ ExitCode() int }
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("resolve paths matched by %s: %w", filepath.Join(root, ".gitignore"), err)
+	}
+	return parseProjectRecords(ignored, root)
+}
+
+func pickProjectPaths(process Process, fzf, root string, paths []string) ([]string, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	var candidates bytes.Buffer
+	for _, path := range paths {
+		candidates.WriteString(path)
+		candidates.WriteByte(0)
+	}
+	selection, err := process.Run(fzf, []string{"--read0", "--print0", "--multi", "--bind", "space:toggle"}, candidates.Bytes())
+	if err != nil {
+		var exitErr interface{ ExitCode() int }
+		if errors.As(err, &exitErr) && (exitErr.ExitCode() == 1 || exitErr.ExitCode() == 130) {
+			return nil, ErrCancelled
+		}
+		return nil, fmt.Errorf("select paths matched by .gitignore: %w", err)
+	}
+	return parseProjectRecords(selection, root)
+}
+
+func parseProjectRecords(data []byte, root string) ([]string, error) {
+	if len(data) == 0 {
+		return nil, nil
+	}
+	if data[len(data)-1] != 0 {
+		return nil, fmt.Errorf("path selection is not NUL terminated")
+	}
+	parts := bytes.Split(data[:len(data)-1], []byte{0})
+	paths := make([]string, 0, len(parts))
+	for _, part := range parts {
+		record := string(part)
+		if strings.HasSuffix(record, string(filepath.Separator)) {
+			record = strings.TrimSuffix(record, string(filepath.Separator))
+		}
+		if record == "" || filepath.Clean(record) != record {
+			return nil, fmt.Errorf("selected path %q is outside the project or malformed", part)
+		}
+		var relative string
+		if filepath.IsAbs(record) {
+			var err error
+			relative, err = filepath.Rel(root, record)
+			if err != nil {
+				return nil, fmt.Errorf("normalize selected path %q: %w", part, err)
+			}
+		} else {
+			relative = strings.TrimPrefix(record, "."+string(filepath.Separator))
+		}
+		if relative == "" || relative == "." || relative == ".." || filepath.Clean(relative) != relative || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || strings.Contains(relative, `\`) {
+			return nil, fmt.Errorf("selected path %q is outside the project or malformed", part)
+		}
+		paths = append(paths, filepath.ToSlash(relative))
+	}
+	return uniqueSorted(paths), nil
 }
 
 func writeIgnoredHints(process Process, root string, candidates []byte, warnings io.Writer) error {
