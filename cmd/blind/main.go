@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 
+	"blindfold/internal/explain"
 	"blindfold/internal/policy"
 	"blindfold/internal/sandbox"
 )
@@ -34,6 +36,7 @@ type commandDependencies struct {
 	discoverGit      func(string, sandbox.GitMode) (sandbox.GitMetadata, error)
 	validatePolicy   func([]policy.ResolvedPathRule, string, string, []string) (policy.EffectivePolicy, error)
 	checkPreflight   func() (sandbox.PreflightResult, error)
+	inspectPreflight func() (sandbox.PreflightResult, error)
 	validateArgs     func([]string, string, string) ([]string, error)
 	buildPlan        func(string, string, string, policy.EffectivePolicy) (sandbox.Plan, error)
 	buildBubblewrap  func(sandbox.Plan, string, string, []string, []sandbox.GitTarget) (sandbox.Plan, error)
@@ -53,6 +56,7 @@ func productionDependencies() commandDependencies {
 		discoverGit:      sandbox.DiscoverGitMetadata,
 		validatePolicy:   policy.Validate,
 		checkPreflight:   sandbox.CheckPreflight,
+		inspectPreflight: inspectPreflight,
 		validateArgs:     sandbox.ValidateCodexArgs,
 		buildPlan:        sandbox.BuildPlan,
 		buildBubblewrap:  sandbox.BuildBubblewrapPlan,
@@ -84,6 +88,22 @@ func runWithDependencies(args []string, stdout, stderr io.Writer, dependencies c
 			return commandExitCode(err)
 		}
 		return 0
+	case "explain":
+		if len(args) != 1 {
+			fmt.Fprintln(stderr, "blind: explain does not accept arguments")
+			return 2
+		}
+		if err := runInspection(nil, false, stdout, stderr, dependencies); err != nil {
+			fmt.Fprintf(stderr, "blind: %v\n", err)
+			return commandExitCode(err)
+		}
+		return 0
+	case "dry-run":
+		if err := runInspection(args[1:], true, stdout, stderr, dependencies); err != nil {
+			fmt.Fprintf(stderr, "blind: %v\n", err)
+			return commandExitCode(err)
+		}
+		return 0
 	default:
 		fmt.Fprintf(stderr, "blind: unknown command %q\n", args[0])
 		writeUsage(stderr)
@@ -108,53 +128,79 @@ func commandExitCode(err error) int {
 }
 
 func runCodex(args []string, stderr io.Writer, dependencies commandDependencies) error {
+	compiled, err := compileCodexPlan(args, dependencies, dependencies.checkPreflight)
+	if err != nil {
+		return err
+	}
+	for _, warning := range compiled.plan.Warnings {
+		if _, err := fmt.Fprintf(stderr, "blind: warning: %s\n", warning); err != nil {
+			return launchError(closePlanDescriptors(compiled.plan, fmt.Errorf("write warning: %w", err)))
+		}
+	}
+	if err := dependencies.runPlan(compiled.plan); err != nil {
+		return launchError(closePlanDescriptors(compiled.plan, err))
+	}
+	return launchError(closePlanDescriptors(compiled.plan, fmt.Errorf("run Bubblewrap plan: runner returned without replacing the process")))
+}
+
+type compiledPlan struct {
+	plan        sandbox.Plan
+	policyPath  string
+	projectRoot string
+	resolved    []policy.ResolvedPathRule
+	effective   []policy.EffectiveRule
+	controls    []sandbox.ControlTarget
+	git         sandbox.GitMetadata
+}
+
+func compileCodexPlan(args []string, dependencies commandDependencies, preflight func() (sandbox.PreflightResult, error)) (compiledPlan, error) {
 	workingDirectory, err := dependencies.getwd()
 	if err != nil {
-		return usageError(fmt.Errorf("find current working directory: %w", err))
+		return compiledPlan{}, usageError(fmt.Errorf("find current working directory: %w", err))
 	}
 	workingDirectory, err = canonicalDirectory(workingDirectory, dependencies.evalSymlinks)
 	if err != nil {
-		return usageError(fmt.Errorf("resolve current working directory: %w", err))
+		return compiledPlan{}, usageError(fmt.Errorf("resolve current working directory: %w", err))
 	}
 	policyPath, projectRoot, err := dependencies.findPolicy(workingDirectory)
 	if err != nil {
-		return usageError(err)
+		return compiledPlan{}, usageError(err)
 	}
 	projectRoot, err = canonicalDirectory(projectRoot, dependencies.evalSymlinks)
 	if err != nil {
-		return usageError(fmt.Errorf("resolve project root: %w", err))
+		return compiledPlan{}, usageError(fmt.Errorf("resolve project root: %w", err))
 	}
 	canonicalPolicyPath, err := dependencies.evalSymlinks(policyPath)
 	if err != nil {
-		return usageError(fmt.Errorf("resolve policy %s: %w", policyPath, err))
+		return compiledPlan{}, usageError(fmt.Errorf("resolve policy %s: %w", policyPath, err))
 	}
 	if canonicalPolicyPath != policyPath {
-		return usageError(fmt.Errorf("resolve policy %s: path is not canonical; resolved to %s", policyPath, canonicalPolicyPath))
+		return compiledPlan{}, usageError(fmt.Errorf("resolve policy %s: path is not canonical; resolved to %s", policyPath, canonicalPolicyPath))
 	}
 	loaded, err := dependencies.loadPolicy(policyPath)
 	if err != nil {
-		return usageError(err)
+		return compiledPlan{}, usageError(err)
 	}
 	homeDirectory, err := dependencies.userHomeDir()
 	if err != nil {
-		return usageError(fmt.Errorf("resolve policy paths: find user home: %w", err))
+		return compiledPlan{}, usageError(fmt.Errorf("resolve policy paths: find user home: %w", err))
 	}
 	resolved := make([]policy.ResolvedPathRule, 0, len(loaded.Paths))
 	for index, rule := range loaded.Paths {
 		resolvedRule, resolveErr := dependencies.resolvePath(rule, projectRoot, homeDirectory, dependencies.lookupEnv)
 		if resolveErr != nil {
-			return usageError(fmt.Errorf("resolve policy rule %d: %w", index+1, resolveErr))
+			return compiledPlan{}, usageError(fmt.Errorf("resolve policy rule %d: %w", index+1, resolveErr))
 		}
 		resolved = append(resolved, resolvedRule)
 	}
 	controls, err := dependencies.discoverControls()
 	if err != nil {
-		return usageError(err)
+		return compiledPlan{}, usageError(err)
 	}
 	gitMode := resolvedGitMode(resolved, filepath.Join(projectRoot, ".git"))
 	gitMetadata, err := dependencies.discoverGit(projectRoot, gitMode)
 	if err != nil {
-		return usageError(err)
+		return compiledPlan{}, usageError(err)
 	}
 	implicitDenies := sandbox.ImplicitControlDenyPaths(controls)
 	for _, target := range gitMetadata.ExternalTargets {
@@ -164,19 +210,19 @@ func runCodex(args []string, stderr io.Writer, dependencies commandDependencies)
 	}
 	effective, err := dependencies.validatePolicy(resolved, projectRoot, policyPath, implicitDenies)
 	if err != nil {
-		return usageError(err)
+		return compiledPlan{}, usageError(err)
 	}
-	preflight, err := dependencies.checkPreflight()
+	preflightResult, err := preflight()
 	if err != nil {
-		return dependencyError(err)
+		return compiledPlan{}, dependencyError(err)
 	}
 	validatedArgs, err := dependencies.validateArgs(args, workingDirectory, projectRoot)
 	if err != nil {
-		return usageError(err)
+		return compiledPlan{}, usageError(err)
 	}
-	logical, err := dependencies.buildPlan(preflight.BubblewrapExecutable, projectRoot, preflight.CodexHome, effective)
+	logical, err := dependencies.buildPlan(preflightResult.BubblewrapExecutable, projectRoot, preflightResult.CodexHome, effective)
 	if err != nil {
-		return launchError(err)
+		return compiledPlan{}, launchError(err)
 	}
 	writableGit := make([]sandbox.GitTarget, 0, len(gitMetadata.ExternalTargets))
 	for _, target := range gitMetadata.ExternalTargets {
@@ -184,19 +230,85 @@ func runCodex(args []string, stderr io.Writer, dependencies commandDependencies)
 			writableGit = append(writableGit, target)
 		}
 	}
-	complete, err := dependencies.buildBubblewrap(logical, preflight.CodexExecutable, workingDirectory, validatedArgs, writableGit)
+	complete, err := dependencies.buildBubblewrap(logical, preflightResult.CodexExecutable, workingDirectory, validatedArgs, writableGit)
 	if err != nil {
-		return launchError(closePlanDescriptors(complete, err))
+		return compiledPlan{}, launchError(closePlanDescriptors(complete, err))
 	}
-	for _, warning := range complete.Warnings {
+	return compiledPlan{plan: complete, policyPath: policyPath, projectRoot: projectRoot, resolved: resolved, effective: effective.Rules(), controls: controls, git: gitMetadata}, nil
+}
+
+func runInspection(args []string, dryRun bool, stdout, stderr io.Writer, dependencies commandDependencies) error {
+	compiled, err := compileCodexPlan(args, dependencies, dependencies.inspectPreflight)
+	if err != nil {
+		return err
+	}
+	for _, warning := range compiled.plan.Warnings {
 		if _, err := fmt.Fprintf(stderr, "blind: warning: %s\n", warning); err != nil {
-			return launchError(closePlanDescriptors(complete, fmt.Errorf("write warning: %w", err)))
+			return launchError(closePlanDescriptors(compiled.plan, fmt.Errorf("write warning: %w", err)))
 		}
 	}
-	if err := dependencies.runPlan(complete); err != nil {
-		return launchError(closePlanDescriptors(complete, err))
+	report := explain.Report{PolicyPath: compiled.policyPath, ProjectRoot: compiled.projectRoot, Requested: compiled.resolved, Effective: compiled.effective, Controls: compiled.controls, Plan: compiled.plan, Git: compiled.git}
+	if dryRun {
+		err = explain.RenderDryRun(stdout, report)
+	} else {
+		err = explain.Render(stdout, report)
 	}
-	return launchError(closePlanDescriptors(complete, fmt.Errorf("run Bubblewrap plan: runner returned without replacing the process")))
+	if err != nil {
+		return launchError(closePlanDescriptors(compiled.plan, err))
+	}
+	if err := closePlanDescriptors(compiled.plan, nil); err != nil {
+		return launchError(err)
+	}
+	return nil
+}
+
+func inspectPreflight() (sandbox.PreflightResult, error) {
+	bubblewrap, err := inspectExecutable("bwrap", "Bubblewrap")
+	if err != nil {
+		return sandbox.PreflightResult{}, err
+	}
+	codex, err := inspectExecutable("codex", "Codex")
+	if err != nil {
+		return sandbox.PreflightResult{}, err
+	}
+	codexHome, isSet := os.LookupEnv("CODEX_HOME")
+	if !isSet || codexHome == "" {
+		home, homeErr := os.UserHomeDir()
+		if homeErr != nil {
+			return sandbox.PreflightResult{}, fmt.Errorf("find Codex state: find user home: %w", homeErr)
+		}
+		codexHome = filepath.Join(home, ".codex")
+	}
+	codexHome, err = canonicalDirectory(codexHome, filepath.EvalSymlinks)
+	if err != nil {
+		return sandbox.PreflightResult{}, fmt.Errorf("find Codex state %s: %w", codexHome, err)
+	}
+	info, err := os.Stat(codexHome)
+	if err != nil {
+		return sandbox.PreflightResult{}, fmt.Errorf("find Codex state %s: %w", codexHome, err)
+	}
+	if !info.IsDir() {
+		return sandbox.PreflightResult{}, fmt.Errorf("find Codex state %s: not a directory", codexHome)
+	}
+	return sandbox.PreflightResult{BubblewrapExecutable: bubblewrap, CodexExecutable: codex, CodexHome: codexHome}, nil
+}
+
+func inspectExecutable(name, displayName string) (string, error) {
+	path, err := exec.LookPath(name)
+	if err != nil {
+		return "", fmt.Errorf("find %s executable: %w", displayName, err)
+	}
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return "", fmt.Errorf("find %s executable: resolved path %q must be absolute and clean", displayName, path)
+	}
+	canonical, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve %s executable %s: %w", displayName, path, err)
+	}
+	if !filepath.IsAbs(canonical) || filepath.Clean(canonical) != canonical {
+		return "", fmt.Errorf("resolve %s executable: path %q must be absolute and clean", displayName, canonical)
+	}
+	return canonical, nil
 }
 
 func canonicalDirectory(path string, evalSymlinks func(string) (string, error)) (string, error) {

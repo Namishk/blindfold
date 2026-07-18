@@ -8,6 +8,7 @@ import (
 	"os"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 
 	"blindfold/internal/policy"
@@ -356,6 +357,173 @@ func TestVersionReportsBuildGoAndPolicyVersions(t *testing.T) {
 	if stderr.String() != "" {
 		t.Fatalf("stderr = %q, want empty", stderr.String())
 	}
+}
+
+func TestExplainCompilesCompletePlanWithoutInvokingDependencies(t *testing.T) {
+	dependencies := inspectionCommandDependencies(t)
+	build := dependencies.buildBubblewrap
+	dependencies.buildBubblewrap = func(plan sandbox.Plan, codex, cwd string, args []string, git []sandbox.GitTarget) (sandbox.Plan, error) {
+		complete, err := build(plan, codex, cwd, args, git)
+		complete.Warnings = []string{"first warning", "second warning"}
+		return complete, err
+	}
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	exitCode := runWithDependencies([]string{"explain"}, &stdout, &stderr, dependencies)
+	if exitCode != 0 {
+		t.Fatalf("exit = %d, stderr = %q", exitCode, stderr.String())
+	}
+	const want = `Policy: /workspace/project/.blindfold.toml
+Project: /workspace/project
+Rules:
+  enforced requested=secret absolute=/workspace/project/secret canonical=/workspace/project/secret access=deny type=invalid optional=false
+Host controls:
+Mounts:
+  enforced operation=base-host-read-only target=/ origin=system
+  enforced operation=deny-file target=/workspace/project/secret origin=explicit
+Network: retained (host network namespace is shared).
+Git: Git metadata is inside the project or absent; ordinary Git remains available.
+Limitations: filesystem paths created after startup are not dynamically protected; environment values, kernel attacks, remote services, and alternate hard-link names are outside the guarantee.
+`
+	const wantWarnings = "blind: warning: first warning\nblind: warning: second warning\n"
+	if stdout.String() != want || stderr.String() != wantWarnings {
+		t.Fatalf("stdout = %q, stderr = %q", stdout.String(), stderr.String())
+	}
+}
+
+func TestDryRunUsesCompiledArgvAndShellEscapesOnlyForOutput(t *testing.T) {
+	dependencies := inspectionCommandDependencies(t)
+	var compiledArgs []string
+	dependencies.buildBubblewrap = func(_ sandbox.Plan, _ string, _ string, args []string, _ []sandbox.GitTarget) (sandbox.Plan, error) {
+		compiledArgs = append([]string(nil), args...)
+		return sandbox.Plan{Executable: "/usr/bin/bwrap", Args: []string{"--", "/usr/bin/codex", args[0]}, Mounts: []sandbox.MountExplanation{{Operation: sandbox.MountBaseHostReadOnly, TargetPath: "/"}}}, nil
+	}
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	exitCode := runWithDependencies([]string{"dry-run", "two words"}, &stdout, &stderr, dependencies)
+	if exitCode != 0 || !reflect.DeepEqual(compiledArgs, []string{"two words"}) {
+		t.Fatalf("exit = %d, compiled argv = %#v, stderr = %q", exitCode, compiledArgs, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "/usr/bin/bwrap -- /usr/bin/codex '<redacted-codex-argument>'") || strings.Contains(stdout.String(), "two words") {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+}
+
+func TestExplainWarningWriteFailureClosesDescriptorsWithoutRunning(t *testing.T) {
+	descriptor, err := os.Open("/dev/null")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dependencies := inspectionCommandDependencies(t)
+	dependencies.buildBubblewrap = func(sandbox.Plan, string, string, []string, []sandbox.GitTarget) (sandbox.Plan, error) {
+		return sandbox.Plan{Executable: "/usr/bin/bwrap", ExtraFiles: []*os.File{descriptor}, Warnings: []string{"optional missing"}}, nil
+	}
+	exitCode := runWithDependencies([]string{"explain"}, io.Discard, failingWriter{err: errors.New("stderr failed")}, dependencies)
+	if exitCode != 4 {
+		t.Fatalf("exit = %d, want 4", exitCode)
+	}
+	if _, err := descriptor.Stat(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("descriptor Stat error = %v, want closed", err)
+	}
+}
+
+func TestExplainWarningAndDescriptorCloseFailuresAreJoined(t *testing.T) {
+	descriptor, err := os.Open("/dev/null")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := descriptor.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dependencies := inspectionCommandDependencies(t)
+	dependencies.buildBubblewrap = func(sandbox.Plan, string, string, []string, []sandbox.GitTarget) (sandbox.Plan, error) {
+		return sandbox.Plan{Executable: "/usr/bin/bwrap", ExtraFiles: []*os.File{descriptor}, Warnings: []string{"optional missing"}}, nil
+	}
+	writerError := errors.New("warning writer failed")
+	err = runInspection(nil, false, io.Discard, failingWriter{err: writerError}, dependencies)
+	if commandExitCode(err) != 4 || !errors.Is(err, writerError) || !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("error = %v, exit = %d", err, commandExitCode(err))
+	}
+	if !strings.Contains(err.Error(), "write warning") || !strings.Contains(err.Error(), "close plan descriptor") {
+		t.Fatalf("joined error lacks operation context: %v", err)
+	}
+}
+
+func TestDryRunRenderFailureClosesDescriptorsAndReportsError(t *testing.T) {
+	descriptor, err := os.Open("/dev/null")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dependencies := inspectionCommandDependencies(t)
+	dependencies.buildBubblewrap = func(sandbox.Plan, string, string, []string, []sandbox.GitTarget) (sandbox.Plan, error) {
+		return sandbox.Plan{Executable: "/usr/bin/bwrap", ExtraFiles: []*os.File{descriptor}}, nil
+	}
+	var stderr bytes.Buffer
+	exitCode := runWithDependencies([]string{"dry-run"}, failingWriter{err: errors.New("stdout failed")}, &stderr, dependencies)
+	if exitCode != 4 || stderr.String() != "blind: render explanation: stdout failed\n" {
+		t.Fatalf("exit = %d, stderr = %q", exitCode, stderr.String())
+	}
+	if _, err := descriptor.Stat(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("descriptor Stat error = %v, want closed", err)
+	}
+}
+
+func TestExplainDescriptorCloseFailureIsReported(t *testing.T) {
+	descriptor, err := os.Open("/dev/null")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := descriptor.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dependencies := inspectionCommandDependencies(t)
+	dependencies.buildBubblewrap = func(sandbox.Plan, string, string, []string, []sandbox.GitTarget) (sandbox.Plan, error) {
+		return sandbox.Plan{Executable: "/usr/bin/bwrap", ExtraFiles: []*os.File{descriptor}}, nil
+	}
+	var stderr bytes.Buffer
+	exitCode := runWithDependencies([]string{"explain"}, io.Discard, &stderr, dependencies)
+	if exitCode != 4 || !strings.Contains(stderr.String(), "blind: close plan descriptor:") {
+		t.Fatalf("exit = %d, stderr = %q", exitCode, stderr.String())
+	}
+}
+
+func TestExplainInvalidPolicyDoesNotCompileOrLaunch(t *testing.T) {
+	dependencies := inspectionCommandDependencies(t)
+	dependencies.validatePolicy = func([]policy.ResolvedPathRule, string, string, []string) (policy.EffectivePolicy, error) {
+		return policy.EffectivePolicy{}, errors.New("invalid rule")
+	}
+	dependencies.buildPlan = func(string, string, string, policy.EffectivePolicy) (sandbox.Plan, error) {
+		t.Fatal("compiled invalid policy")
+		return sandbox.Plan{}, nil
+	}
+	var stderr bytes.Buffer
+	exitCode := runWithDependencies([]string{"explain"}, io.Discard, &stderr, dependencies)
+	if exitCode != 2 || stderr.String() != "blind: invalid rule\n" {
+		t.Fatalf("exit = %d, stderr = %q", exitCode, stderr.String())
+	}
+}
+
+func inspectionCommandDependencies(t *testing.T) commandDependencies {
+	t.Helper()
+	dependencies := validFakeCommandDependencies()
+	dependencies.inspectPreflight = func() (sandbox.PreflightResult, error) {
+		return sandbox.PreflightResult{BubblewrapExecutable: "/usr/bin/bwrap", CodexExecutable: "/usr/bin/codex", CodexHome: "/home/test/.codex"}, nil
+	}
+	dependencies.checkPreflight = func() (sandbox.PreflightResult, error) {
+		t.Fatal("inspection invoked executable preflight")
+		return sandbox.PreflightResult{}, nil
+	}
+	dependencies.buildPlan = func(string, string, string, policy.EffectivePolicy) (sandbox.Plan, error) {
+		return sandbox.Plan{Executable: "/usr/bin/bwrap", Mounts: []sandbox.MountExplanation{{Operation: sandbox.MountBaseHostReadOnly, TargetPath: "/"}}}, nil
+	}
+	dependencies.buildBubblewrap = func(_ sandbox.Plan, _ string, _ string, args []string, _ []sandbox.GitTarget) (sandbox.Plan, error) {
+		return sandbox.Plan{Executable: "/usr/bin/bwrap", Args: append([]string{"--", "/usr/bin/codex"}, args...), Mounts: []sandbox.MountExplanation{{Operation: sandbox.MountBaseHostReadOnly, TargetPath: "/"}, {Operation: sandbox.MountDenyFile, TargetPath: "/workspace/project/secret", RuleOrigin: policy.RuleOriginExplicit}}}, nil
+	}
+	dependencies.runPlan = func(sandbox.Plan) error {
+		t.Fatal("inspection invoked runner")
+		return nil
+	}
+	return dependencies
 }
 
 func TestUnknownCommandIsAUsageError(t *testing.T) {
