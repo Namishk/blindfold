@@ -9,6 +9,10 @@ import (
 const policyFilename = ".blindfold.toml"
 
 func Find(startDirectory string) (string, string, error) {
+	return find(startDirectory, string(filepath.Separator))
+}
+
+func find(startDirectory, stopDirectory string) (string, string, error) {
 	directory := filepath.Clean(startDirectory)
 	for {
 		policyPath := filepath.Join(directory, policyFilename)
@@ -24,7 +28,7 @@ func Find(startDirectory string) (string, string, error) {
 		}
 
 		parent := filepath.Dir(directory)
-		if parent == directory {
+		if directory == stopDirectory || parent == directory {
 			return "", "", fmt.Errorf("find policy from %s: %s not found", startDirectory, policyFilename)
 		}
 		directory = parent

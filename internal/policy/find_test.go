@@ -52,10 +52,18 @@ func TestFindReturnsPolicyFromNestedDirectory(t *testing.T) {
 }
 
 func TestFindStopsAfterInspectingFilesystemRoot(t *testing.T) {
-	startDirectory := string(filepath.Separator)
+	outerDirectory := t.TempDir()
+	stopDirectory := filepath.Join(outerDirectory, "root")
+	startDirectory := filepath.Join(stopDirectory, "nested")
+	if err := os.MkdirAll(startDirectory, 0o700); err != nil {
+		t.Fatalf("create start directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(outerDirectory, policyFilename), nil, 0o600); err != nil {
+		t.Fatalf("write policy above root: %v", err)
+	}
 	wantError := fmt.Sprintf("find policy from %s: %s not found", startDirectory, policyFilename)
 
-	policyPath, projectRoot, err := Find(startDirectory)
+	policyPath, projectRoot, err := find(startDirectory, stopDirectory)
 
 	if policyPath != "" {
 		t.Fatalf("policy path = %q, want %q", policyPath, "")
