@@ -21,10 +21,11 @@ type PreflightResult struct {
 }
 
 type AgentRequirements struct {
-	Executable            string
-	DisplayName           string
-	StateEnvironment      string
-	DefaultStateDirectory string
+	Executable             string
+	DisplayName            string
+	StateEnvironment       string
+	StateEnvironmentSuffix string
+	DefaultStateDirectory  string
 }
 
 type preflightDependencies struct {
@@ -129,13 +130,16 @@ func resolveCodexHome(dependencies preflightDependencies) (string, error) {
 
 func resolveAgentState(dependencies preflightDependencies, requirements AgentRequirements) (string, error) {
 	codexHome, isSet := dependencies.lookupEnv(requirements.StateEnvironment)
+	if isSet && codexHome != "" && requirements.StateEnvironmentSuffix != "" {
+		codexHome = filepath.Join(codexHome, requirements.StateEnvironmentSuffix)
+	}
 	if !isSet || codexHome == "" {
 		home, err := dependencies.userHomeDir()
 		if err != nil {
 			return "", fmt.Errorf("find %s state: find user home: %w", requirements.DisplayName, err)
 		}
 		if !filepath.IsAbs(home) || filepath.Clean(home) != home {
-			return "", fmt.Errorf("find Codex state: user home %q must be a clean absolute path", home)
+			return "", fmt.Errorf("find %s state: user home %q must be a clean absolute path", requirements.DisplayName, home)
 		}
 		codexHome = filepath.Join(home, requirements.DefaultStateDirectory)
 	}

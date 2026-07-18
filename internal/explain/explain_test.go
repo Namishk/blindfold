@@ -104,7 +104,7 @@ Network: retained (host network namespace is shared).
 Git: Git metadata is inside the project or absent; ordinary Git remains available.
 Limitations: filesystem paths created after startup are not dynamically protected; environment values, kernel attacks, remote services, and alternate hard-link names are outside the guarantee.
 Command:
-  /usr/bin/bwrap --perms 000 --ro-bind-data 3 /p/secret -- /usr/bin/codex '<redacted-codex-argument>' '<redacted-codex-argument>' '<redacted-codex-argument>'
+  /usr/bin/bwrap --perms 000 --ro-bind-data 3 /p/secret -- /usr/bin/codex '<redacted-agent-argument>' '<redacted-agent-argument>' '<redacted-agent-argument>'
 `
 	if output.String() != want {
 		t.Fatalf("dry-run mismatch\n got: %q\nwant: %q", output.String(), want)

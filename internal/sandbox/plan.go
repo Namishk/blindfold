@@ -19,7 +19,7 @@ type MountOperation string
 const (
 	MountBaseHostReadOnly         MountOperation = "base-host-read-only"
 	MountProjectReadWrite         MountOperation = "project-read-write"
-	MountCodexStateReadWrite      MountOperation = "codex-state-read-write"
+	MountAgentStateReadWrite      MountOperation = "agent-state-read-write"
 	MountGitExternalReadWrite     MountOperation = "git-external-read-write"
 	MountUserReadWrite            MountOperation = "user-read-write"
 	MountPrivateProc              MountOperation = "private-proc"
@@ -309,7 +309,7 @@ func validateCompilerInputs(logical Plan, codexExecutable, workingDirectory stri
 	if canonicalWorkingDirectory != workingDirectory {
 		return fmt.Errorf("compile Bubblewrap plan: working directory %s is not canonical", workingDirectory)
 	}
-	if len(logical.Mounts) < 4 || logical.Mounts[0].Operation != MountBaseHostReadOnly || logical.Mounts[0].SourcePath != "/" || logical.Mounts[0].TargetPath != "/" || logical.Mounts[1].Operation != MountProjectReadWrite || logical.Mounts[2].Operation != MountCodexStateReadWrite || logical.Mounts[len(logical.Mounts)-1].Operation != MountForcedPolicyReadOnly {
+	if len(logical.Mounts) < 4 || logical.Mounts[0].Operation != MountBaseHostReadOnly || logical.Mounts[0].SourcePath != "/" || logical.Mounts[0].TargetPath != "/" || logical.Mounts[1].Operation != MountProjectReadWrite || logical.Mounts[2].Operation != MountAgentStateReadWrite || logical.Mounts[len(logical.Mounts)-1].Operation != MountForcedPolicyReadOnly {
 		return fmt.Errorf("compile Bubblewrap plan: logical mount sequence is incomplete or malformed")
 	}
 	for index, mount := range logical.Mounts[1:] {
@@ -330,7 +330,7 @@ func validateCompilerInputs(logical Plan, codexExecutable, workingDirectory stri
 	if err := validateDirectory("logical project root", logical.Mounts[1].TargetPath); err != nil {
 		return err
 	}
-	if err := validateDirectory("logical Codex state", logical.Mounts[2].TargetPath); err != nil {
+	if err := validateDirectory("logical agent state", logical.Mounts[2].TargetPath); err != nil {
 		return err
 	}
 	phase := 0
@@ -352,14 +352,14 @@ type Plan struct {
 	Warnings   []string
 }
 
-func BuildPlan(executable, projectRoot, codexHome string, effective policy.EffectivePolicy) (Plan, error) {
+func BuildPlan(executable, projectRoot, agentState string, effective policy.EffectivePolicy) (Plan, error) {
 	if err := validateAbsolutePath("executable", executable); err != nil {
 		return Plan{}, err
 	}
 	if err := validateDirectory("project root", projectRoot); err != nil {
 		return Plan{}, err
 	}
-	if err := validateDirectory("Codex state", codexHome); err != nil {
+	if err := validateDirectory("agent state", agentState); err != nil {
 		return Plan{}, err
 	}
 	rules := effective.Rules()
@@ -375,7 +375,7 @@ func BuildPlan(executable, projectRoot, codexHome string, effective policy.Effec
 	mounts := []MountExplanation{
 		{Operation: MountBaseHostReadOnly, SourcePath: "/", TargetPath: "/"},
 		{Operation: MountProjectReadWrite, SourcePath: projectRoot, TargetPath: projectRoot},
-		{Operation: MountCodexStateReadWrite, SourcePath: codexHome, TargetPath: codexHome},
+		{Operation: MountAgentStateReadWrite, SourcePath: agentState, TargetPath: agentState},
 	}
 	for _, access := range []policy.Access{policy.AccessReadWrite, policy.AccessReadOnly, policy.AccessDeny} {
 		for index, rule := range rules {

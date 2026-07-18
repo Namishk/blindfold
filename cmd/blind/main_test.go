@@ -30,11 +30,13 @@ func TestHelpDoesNotRequirePolicy(t *testing.T) {
 	const expected = `Usage:
   blind init [project]
   blind codex [arguments...]
+  blind claude [arguments...]
+  blind opencode [arguments...]
   blind explain
-  blind dry-run [codex arguments...]
+  blind dry-run [agent] [arguments...]
   blind version
 
-Blindfold runs Codex with repository-selected paths made inaccessible.
+Blindfold runs coding agents with repository-selected paths made inaccessible.
 `
 	if stdout.String() != expected {
 		t.Fatalf("stdout = %q, want %q", stdout.String(), expected)
@@ -51,8 +53,10 @@ func TestCommandHelpDoesNotRequirePolicy(t *testing.T) {
 	}{
 		{args: []string{"help", "init"}, want: "Usage: blind init [project]\n\nCreate .blindfold.toml using the interactive path selector.\n"},
 		{args: []string{"codex", "--help"}, want: "Usage: blind codex [arguments...]\n\nRun Codex inside the Blindfold sandbox and forward all arguments unchanged.\n"},
+		{args: []string{"claude", "--help"}, want: "Usage: blind claude [arguments...]\n\nRun Claude Code inside the Blindfold sandbox and forward all arguments unchanged.\n"},
+		{args: []string{"opencode", "--help"}, want: "Usage: blind opencode [arguments...]\n\nRun OpenCode inside the Blindfold sandbox and forward all arguments unchanged.\n"},
 		{args: []string{"explain", "-h"}, want: "Usage: blind explain\n\nDescribe the resolved policy and sandbox plan without launching Codex.\n"},
-		{args: []string{"dry-run", "--help"}, want: "Usage: blind dry-run [codex arguments...]\n\nRender the complete sandbox command without executing it.\n"},
+		{args: []string{"dry-run", "--help"}, want: "Usage: blind dry-run [agent] [arguments...]\n\nRender the complete sandbox command without executing it. The agent defaults to codex.\n"},
 		{args: []string{"version", "-h"}, want: "Usage: blind version\n\nPrint the Blindfold, Go, and supported policy versions.\n"},
 	}
 	for _, test := range tests {
@@ -67,12 +71,78 @@ func TestCommandHelpDoesNotRequirePolicy(t *testing.T) {
 	}
 }
 
+func TestSupportedAgentProfilesSelectExecutableStateAndLaunchArguments(t *testing.T) {
+	tests := []struct {
+		name, executable, stateEnvironment, stateSuffix, defaultState string
+		launchArgs                                                    []string
+	}{
+		{name: "codex", executable: "codex", stateEnvironment: "CODEX_HOME", defaultState: ".codex", launchArgs: []string{"--dangerously-bypass-approvals-and-sandbox"}},
+		{name: "claude", executable: "claude", stateEnvironment: "CLAUDE_CONFIG_DIR", defaultState: ".claude", launchArgs: []string{"--dangerously-skip-permissions"}},
+		{name: "opencode", executable: "opencode", stateEnvironment: "XDG_DATA_HOME", stateSuffix: "opencode", defaultState: ".local/share/opencode"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			profile := profileForAgent(test.name)
+			if profile.requirements.Executable != test.executable || profile.requirements.StateEnvironment != test.stateEnvironment || profile.requirements.StateEnvironmentSuffix != test.stateSuffix || profile.requirements.DefaultStateDirectory != test.defaultState {
+				t.Fatalf("requirements = %#v", profile.requirements)
+			}
+			if !reflect.DeepEqual(profile.launchArgs, test.launchArgs) {
+				t.Fatalf("launch args = %#v, want %#v", profile.launchArgs, test.launchArgs)
+			}
+		})
+	}
+}
+
+func TestDryRunSelectsNamedAgentWithoutForwardingSelector(t *testing.T) {
+	for _, test := range []struct {
+		input, wantArgs []string
+		wantAgent       string
+	}{
+		{input: []string{"claude", "hello"}, wantAgent: "claude", wantArgs: []string{"hello"}},
+		{input: []string{"opencode", "run", "hello"}, wantAgent: "opencode", wantArgs: []string{"run", "hello"}},
+		{input: []string{"exec", "hello"}, wantAgent: "codex", wantArgs: []string{"exec", "hello"}},
+	} {
+		agent, args := dryRunAgentArgs(test.input)
+		if agent != test.wantAgent || !reflect.DeepEqual(args, test.wantArgs) {
+			t.Fatalf("input %#v produced (%q, %#v), want (%q, %#v)", test.input, agent, args, test.wantAgent, test.wantArgs)
+		}
+	}
+}
+
+func TestNamedAgentDependenciesUseProfilePreflightAndCompiler(t *testing.T) {
+	var requirements sandbox.AgentRequirements
+	var launchArgs []string
+	dependencies := commandDependencies{
+		checkAgent: func(got sandbox.AgentRequirements) (sandbox.PreflightResult, error) {
+			requirements = got
+			return sandbox.PreflightResult{}, nil
+		},
+		buildAgent: func(_ sandbox.Plan, _, _ string, gotLaunch, _ []string, _ []sandbox.GitTarget) (sandbox.Plan, error) {
+			launchArgs = append([]string(nil), gotLaunch...)
+			return sandbox.Plan{}, nil
+		},
+	}
+	configured := dependenciesForAgent("claude", dependencies, false)
+	if _, err := configured.checkPreflight(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := configured.buildBubblewrap(sandbox.Plan{}, "", "", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if requirements.Executable != "claude" || requirements.DefaultStateDirectory != ".claude" {
+		t.Fatalf("requirements = %#v", requirements)
+	}
+	if !reflect.DeepEqual(launchArgs, []string{"--dangerously-skip-permissions"}) {
+		t.Fatalf("launch args = %#v", launchArgs)
+	}
+}
+
 func TestHelpAndCommandArgumentErrorsAreLiteral(t *testing.T) {
 	tests := []struct {
 		args []string
 		want string
 	}{
-		{args: []string{"help", "unknown"}, want: "blind: help accepts one command: init, codex, explain, dry-run, or version\n"},
+		{args: []string{"help", "unknown"}, want: "blind: help accepts one command: init, codex, claude, opencode, explain, dry-run, or version\n"},
 		{args: []string{"--help", "extra"}, want: "blind: --help does not accept arguments\n"},
 		{args: []string{"explain", "extra"}, want: "blind: explain does not accept arguments\n"},
 	}
@@ -597,7 +667,7 @@ func TestDryRunUsesCompiledArgvAndShellEscapesOnlyForOutput(t *testing.T) {
 	if exitCode != 0 || !reflect.DeepEqual(compiledArgs, []string{"two words"}) {
 		t.Fatalf("exit = %d, compiled argv = %#v, stderr = %q", exitCode, compiledArgs, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "/usr/bin/bwrap -- /usr/bin/codex '<redacted-codex-argument>'") || strings.Contains(stdout.String(), "two words") {
+	if !strings.Contains(stdout.String(), "/usr/bin/bwrap -- /usr/bin/codex '<redacted-agent-argument>'") || strings.Contains(stdout.String(), "two words") {
 		t.Fatalf("stdout = %q", stdout.String())
 	}
 }
@@ -762,11 +832,13 @@ func TestUnknownCommandIsAUsageError(t *testing.T) {
 Usage:
   blind init [project]
   blind codex [arguments...]
+  blind claude [arguments...]
+  blind opencode [arguments...]
   blind explain
-  blind dry-run [codex arguments...]
+  blind dry-run [agent] [arguments...]
   blind version
 
-Blindfold runs Codex with repository-selected paths made inaccessible.
+Blindfold runs coding agents with repository-selected paths made inaccessible.
 `
 	if stderr.String() != expected {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), expected)

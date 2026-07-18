@@ -43,6 +43,9 @@ type commandDependencies struct {
 	validateArgs     func([]string, string, string) ([]string, error)
 	buildPlan        func(string, string, string, policy.EffectivePolicy) (sandbox.Plan, error)
 	buildBubblewrap  func(sandbox.Plan, string, string, []string, []sandbox.GitTarget) (sandbox.Plan, error)
+	checkAgent       func(sandbox.AgentRequirements) (sandbox.PreflightResult, error)
+	inspectAgent     func(sandbox.AgentRequirements) (sandbox.PreflightResult, error)
+	buildAgent       func(sandbox.Plan, string, string, []string, []string, []sandbox.GitTarget) (sandbox.Plan, error)
 	runPlan          func(sandbox.Plan) error
 }
 
@@ -65,6 +68,9 @@ func productionDependencies() commandDependencies {
 		validateArgs:     sandbox.ValidateCodexArgs,
 		buildPlan:        sandbox.BuildPlan,
 		buildBubblewrap:  sandbox.BuildBubblewrapPlan,
+		checkAgent:       sandbox.CheckAgentPreflight,
+		inspectAgent:     inspectAgentPreflight,
+		buildAgent:       sandbox.BuildAgentBubblewrapPlan,
 		runPlan:          sandbox.Run,
 	}
 }
@@ -89,7 +95,7 @@ func runWithDependencies(args []string, stdout, stderr io.Writer, dependencies c
 			return 0
 		}
 		if len(args) != 2 || !writeCommandUsage(stdout, args[1]) {
-			fmt.Fprintln(stderr, "blind: help accepts one command: init, codex, explain, dry-run, or version")
+			fmt.Fprintln(stderr, "blind: help accepts one command: init, codex, claude, opencode, explain, dry-run, or version")
 			return 2
 		}
 		return 0
@@ -105,12 +111,12 @@ func runWithDependencies(args []string, stdout, stderr io.Writer, dependencies c
 
 		fmt.Fprintf(stdout, "blind %s (%s, policy version %d)\n", buildVersion, runtime.Version(), policy.CurrentVersion)
 		return 0
-	case "codex":
+	case "codex", "claude", "opencode":
 		if isHelpRequest(args[1:]) {
-			writeCommandUsage(stdout, "codex")
+			writeCommandUsage(stdout, args[0])
 			return 0
 		}
-		if err := runCodex(args[1:], stderr, dependencies); err != nil {
+		if err := runNamedAgent(args[0], args[1:], stderr, dependencies); err != nil {
 			fmt.Fprintf(stderr, "blind: %v\n", err)
 			return commandExitCode(err)
 		}
@@ -158,7 +164,8 @@ func runWithDependencies(args []string, stdout, stderr io.Writer, dependencies c
 			writeCommandUsage(stdout, "dry-run")
 			return 0
 		}
-		if err := runInspection(dryRunCodexArgs(args[1:]), true, stdout, stderr, dependencies); err != nil {
+		agentName, agentArgs := dryRunAgentArgs(args[1:])
+		if err := runInspection(agentArgs, true, stdout, stderr, dependenciesForAgent(agentName, dependencies, true)); err != nil {
 			fmt.Fprintf(stderr, "blind: %v\n", err)
 			return commandExitCode(err)
 		}
@@ -170,12 +177,73 @@ func runWithDependencies(args []string, stdout, stderr io.Writer, dependencies c
 	}
 }
 
+type agentProfile struct {
+	requirements sandbox.AgentRequirements
+	launchArgs   []string
+	validateArgs func([]string, string, string) ([]string, error)
+}
+
+func profileForAgent(name string) agentProfile {
+	switch name {
+	case "claude":
+		return agentProfile{
+			requirements: sandbox.AgentRequirements{Executable: "claude", DisplayName: "Claude Code", StateEnvironment: "CLAUDE_CONFIG_DIR", DefaultStateDirectory: ".claude"},
+			launchArgs:   []string{"--dangerously-skip-permissions"},
+			validateArgs: sandbox.ValidateClaudeArgs,
+		}
+	case "opencode":
+		return agentProfile{
+			requirements: sandbox.AgentRequirements{Executable: "opencode", DisplayName: "OpenCode", StateEnvironment: "XDG_DATA_HOME", StateEnvironmentSuffix: "opencode", DefaultStateDirectory: ".local/share/opencode"},
+			validateArgs: sandbox.ValidateOpenCodeArgs,
+		}
+	default:
+		return agentProfile{
+			requirements: sandbox.AgentRequirements{Executable: "codex", DisplayName: "Codex", StateEnvironment: "CODEX_HOME", DefaultStateDirectory: ".codex"},
+			launchArgs:   []string{"--dangerously-bypass-approvals-and-sandbox"},
+			validateArgs: sandbox.ValidateCodexArgs,
+		}
+	}
+}
+
+func runNamedAgent(name string, args []string, stderr io.Writer, dependencies commandDependencies) error {
+	return runCodex(args, stderr, dependenciesForAgent(name, dependencies, false))
+}
+
+func dependenciesForAgent(name string, dependencies commandDependencies, inspect bool) commandDependencies {
+	if name == "codex" {
+		return dependencies
+	}
+	profile := profileForAgent(name)
+	agentDependencies := dependencies
+	if inspect {
+		agentDependencies.inspectPreflight = func() (sandbox.PreflightResult, error) {
+			return dependencies.inspectAgent(profile.requirements)
+		}
+	} else {
+		agentDependencies.checkPreflight = func() (sandbox.PreflightResult, error) {
+			return dependencies.checkAgent(profile.requirements)
+		}
+	}
+	agentDependencies.validateArgs = profile.validateArgs
+	agentDependencies.buildBubblewrap = func(logical sandbox.Plan, executable, workingDirectory string, agentArgs []string, gitTargets []sandbox.GitTarget) (sandbox.Plan, error) {
+		return dependencies.buildAgent(logical, executable, workingDirectory, profile.launchArgs, agentArgs, gitTargets)
+	}
+	return agentDependencies
+}
+
 func dryRunCodexArgs(args []string) []string {
 	normalized := append([]string(nil), args...)
 	if len(normalized) > 0 && normalized[0] == "codex" {
 		return normalized[1:]
 	}
 	return normalized
+}
+
+func dryRunAgentArgs(args []string) (string, []string) {
+	if len(args) > 0 && (args[0] == "codex" || args[0] == "claude" || args[0] == "opencode") {
+		return args[0], append([]string(nil), args[1:]...)
+	}
+	return "codex", append([]string(nil), args...)
 }
 
 func isHelpRequest(args []string) bool {
@@ -334,32 +402,39 @@ func runInspection(args []string, dryRun bool, stdout, stderr io.Writer, depende
 }
 
 func inspectPreflight() (sandbox.PreflightResult, error) {
+	return inspectAgentPreflight(profileForAgent("codex").requirements)
+}
+
+func inspectAgentPreflight(requirements sandbox.AgentRequirements) (sandbox.PreflightResult, error) {
 	bubblewrap, err := inspectExecutable("bwrap", "Bubblewrap")
 	if err != nil {
 		return sandbox.PreflightResult{}, err
 	}
-	codex, err := inspectExecutable("codex", "Codex")
+	codex, err := inspectExecutable(requirements.Executable, requirements.DisplayName)
 	if err != nil {
 		return sandbox.PreflightResult{}, err
 	}
-	codexHome, isSet := os.LookupEnv("CODEX_HOME")
+	codexHome, isSet := os.LookupEnv(requirements.StateEnvironment)
+	if isSet && codexHome != "" && requirements.StateEnvironmentSuffix != "" {
+		codexHome = filepath.Join(codexHome, requirements.StateEnvironmentSuffix)
+	}
 	if !isSet || codexHome == "" {
 		home, homeErr := os.UserHomeDir()
 		if homeErr != nil {
-			return sandbox.PreflightResult{}, fmt.Errorf("find Codex state: find user home: %w", homeErr)
+			return sandbox.PreflightResult{}, fmt.Errorf("find %s state: find user home: %w", requirements.DisplayName, homeErr)
 		}
-		codexHome = filepath.Join(home, ".codex")
+		codexHome = filepath.Join(home, requirements.DefaultStateDirectory)
 	}
 	codexHome, err = canonicalDirectory(codexHome, filepath.EvalSymlinks)
 	if err != nil {
-		return sandbox.PreflightResult{}, fmt.Errorf("find Codex state %s: %w", codexHome, err)
+		return sandbox.PreflightResult{}, fmt.Errorf("find %s state %s: %w", requirements.DisplayName, codexHome, err)
 	}
 	info, err := os.Stat(codexHome)
 	if err != nil {
-		return sandbox.PreflightResult{}, fmt.Errorf("find Codex state %s: %w", codexHome, err)
+		return sandbox.PreflightResult{}, fmt.Errorf("find %s state %s: %w", requirements.DisplayName, codexHome, err)
 	}
 	if !info.IsDir() {
-		return sandbox.PreflightResult{}, fmt.Errorf("find Codex state %s: not a directory", codexHome)
+		return sandbox.PreflightResult{}, fmt.Errorf("find %s state %s: not a directory", requirements.DisplayName, codexHome)
 	}
 	return sandbox.PreflightResult{BubblewrapExecutable: bubblewrap, CodexExecutable: codex, CodexHome: codexHome}, nil
 }
@@ -423,21 +498,25 @@ func writeUsage(output io.Writer) {
 	fmt.Fprint(output, `Usage:
   blind init [project]
   blind codex [arguments...]
+  blind claude [arguments...]
+  blind opencode [arguments...]
   blind explain
-  blind dry-run [codex arguments...]
+  blind dry-run [agent] [arguments...]
   blind version
 
-Blindfold runs Codex with repository-selected paths made inaccessible.
+Blindfold runs coding agents with repository-selected paths made inaccessible.
 `)
 }
 
 func writeCommandUsage(output io.Writer, command string) bool {
 	usage := map[string]string{
-		"init":    "Usage: blind init [project]\n\nCreate .blindfold.toml using the interactive path selector.\n",
-		"codex":   "Usage: blind codex [arguments...]\n\nRun Codex inside the Blindfold sandbox and forward all arguments unchanged.\n",
-		"explain": "Usage: blind explain\n\nDescribe the resolved policy and sandbox plan without launching Codex.\n",
-		"dry-run": "Usage: blind dry-run [codex arguments...]\n\nRender the complete sandbox command without executing it.\n",
-		"version": "Usage: blind version\n\nPrint the Blindfold, Go, and supported policy versions.\n",
+		"init":     "Usage: blind init [project]\n\nCreate .blindfold.toml using the interactive path selector.\n",
+		"codex":    "Usage: blind codex [arguments...]\n\nRun Codex inside the Blindfold sandbox and forward all arguments unchanged.\n",
+		"claude":   "Usage: blind claude [arguments...]\n\nRun Claude Code inside the Blindfold sandbox and forward all arguments unchanged.\n",
+		"opencode": "Usage: blind opencode [arguments...]\n\nRun OpenCode inside the Blindfold sandbox and forward all arguments unchanged.\n",
+		"explain":  "Usage: blind explain\n\nDescribe the resolved policy and sandbox plan without launching Codex.\n",
+		"dry-run":  "Usage: blind dry-run [agent] [arguments...]\n\nRender the complete sandbox command without executing it. The agent defaults to codex.\n",
+		"version":  "Usage: blind version\n\nPrint the Blindfold, Go, and supported policy versions.\n",
 	}
 	text, ok := usage[command]
 	if ok {

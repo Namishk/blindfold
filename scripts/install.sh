@@ -28,8 +28,10 @@ if ! command -v fd >/dev/null 2>&1 && ! command -v fdfind >/dev/null 2>&1; then
     missing_packages+=("fd")
 fi
 record_missing_command fzf fzf
-record_missing_command codex
 record_missing_command go
+if ! command -v codex >/dev/null 2>&1 && ! command -v claude >/dev/null 2>&1 && ! command -v opencode >/dev/null 2>&1; then
+    missing_commands+=("agent(codex/claude/opencode)")
+fi
 
 if ((${#missing_commands[@]} > 0)); then
     printf 'Missing prerequisites: %s\n' "${missing_commands[*]}" >&2
@@ -39,8 +41,8 @@ if ! command -v go >/dev/null 2>&1; then
     fail "install Go, then run this installer again"
 fi
 
-if ! command -v codex >/dev/null 2>&1; then
-    fail "install and configure Codex yourself, then run this installer again; Blindfold never installs or configures Codex"
+if ! command -v codex >/dev/null 2>&1 && ! command -v claude >/dev/null 2>&1 && ! command -v opencode >/dev/null 2>&1; then
+    fail "install and configure Codex, Claude Code, or OpenCode yourself, then run this installer again; Blindfold never installs or configures agents"
 fi
 
 if ((${#missing_packages[@]} > 0)); then

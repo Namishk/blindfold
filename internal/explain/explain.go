@@ -112,7 +112,7 @@ func redactedArguments(arguments []string) []string {
 		if index == separator+2 && redacted[index] == "--dangerously-bypass-approvals-and-sandbox" {
 			continue
 		}
-		redacted[index] = "<redacted-codex-argument>"
+		redacted[index] = "<redacted-agent-argument>"
 	}
 	return redacted
 }
@@ -148,7 +148,7 @@ func mountStatus(mount sandbox.MountExplanation) string {
 		return "coalesced"
 	}
 	switch mount.Operation {
-	case sandbox.MountBaseHostReadOnly, sandbox.MountProjectReadWrite, sandbox.MountCodexStateReadWrite,
+	case sandbox.MountBaseHostReadOnly, sandbox.MountProjectReadWrite, sandbox.MountAgentStateReadWrite,
 		sandbox.MountGitExternalReadWrite, sandbox.MountUserReadWrite, sandbox.MountPrivateProc,
 		sandbox.MountPrivateDev, sandbox.MountPrivateTmp, sandbox.MountUserReadOnly,
 		sandbox.MountGitExternalDenyFile, sandbox.MountGitExternalDenyDirectory,

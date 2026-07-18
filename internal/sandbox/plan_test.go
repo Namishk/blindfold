@@ -107,7 +107,7 @@ func TestBuildPlanOrdersLogicalMounts(t *testing.T) {
 		Mounts: []MountExplanation{
 			{Operation: MountBaseHostReadOnly, SourcePath: "/", TargetPath: "/"},
 			{Operation: MountProjectReadWrite, SourcePath: fixture.project, TargetPath: fixture.project},
-			{Operation: MountCodexStateReadWrite, SourcePath: fixture.codexHome, TargetPath: fixture.codexHome},
+			{Operation: MountAgentStateReadWrite, SourcePath: fixture.codexHome, TargetPath: fixture.codexHome},
 			{Operation: MountUserReadWrite, SourcePath: rwFile, TargetPath: rwFile, RuleOrigin: policy.RuleOriginExplicit, Reason: "cache"},
 			{Operation: MountUserReadWrite, SourcePath: rwDirectory, TargetPath: rwDirectory, RuleOrigin: policy.RuleOriginExplicit, Reason: "workspace"},
 			{Operation: MountUserReadOnly, SourcePath: roFile, TargetPath: roFile, RuleOrigin: policy.RuleOriginExplicit, Reason: "reference"},
@@ -268,7 +268,7 @@ func TestBuildBubblewrapPlanCompilesExactArgumentsAndExplanations(t *testing.T) 
 		{Operation: MountPrivateTmp, TargetPath: "/tmp"},
 		{Operation: MountPrivateTmp, TargetPath: "/var/tmp"},
 		{Operation: MountProjectReadWrite, SourcePath: fixture.project, TargetPath: fixture.project},
-		{Operation: MountCodexStateReadWrite, SourcePath: fixture.codexHome, TargetPath: fixture.codexHome},
+		{Operation: MountAgentStateReadWrite, SourcePath: fixture.codexHome, TargetPath: fixture.codexHome},
 		{Operation: MountGitExternalReadWrite, SourcePath: gitWritable, TargetPath: gitWritable},
 		{Operation: MountUserReadWrite, SourcePath: rw, TargetPath: rw, RuleOrigin: policy.RuleOriginExplicit, Reason: "build output"},
 		{Operation: MountUserReadOnly, SourcePath: ro, TargetPath: ro, RuleOrigin: policy.RuleOriginExplicit, Reason: "reference"},

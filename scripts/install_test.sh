@@ -94,7 +94,7 @@ test_all_missing_are_reported_before_mutation() {
     new_fixture
     run_installer
     [[ $status -ne 0 ]] || fail "missing prerequisites unexpectedly succeeded"
-    assert_contains "$output" "Missing prerequisites: bwrap fd/fdfind fzf codex go"
+    assert_contains "$output" "Missing prerequisites: bwrap fd/fdfind fzf go agent(codex/claude/opencode)"
     assert_no_publish_mutation
     rm -rf "$fixture"
 }
@@ -110,14 +110,14 @@ test_missing_go_is_rejected_before_mutation() {
     rm -rf "$fixture"
 }
 
-test_missing_codex_is_never_installed_or_configured() {
+test_missing_agent_is_never_installed_or_configured() {
     new_fixture
     for command_name in bwrap fd fzf; do add_command "$command_name"; done
     add_successful_go
     run_installer
-    [[ $status -ne 0 ]] || fail "missing Codex unexpectedly succeeded"
-    assert_contains "$output" "Missing prerequisites: codex"
-    assert_contains "$output" "never installs or configures Codex"
+    [[ $status -ne 0 ]] || fail "missing agent unexpectedly succeeded"
+    assert_contains "$output" "Missing prerequisites: agent(codex/claude/opencode)"
+    assert_contains "$output" "never installs or configures agents"
     assert_no_publish_mutation
     rm -rf "$fixture"
 }
@@ -170,6 +170,17 @@ test_debian_fdfind_satisfies_prerequisite() {
     run_installer
     [[ $status -eq 0 ]] || fail "fdfind prerequisite was rejected: $output"
     [[ "$output" != *"Missing prerequisites"* ]] || fail "fdfind was reported missing"
+    assert_no_installer_artifacts
+    rm -rf "$fixture"
+}
+
+test_claude_only_satisfies_agent_prerequisite() {
+    new_fixture
+    for command_name in bwrap fd fzf claude; do add_command "$command_name"; done
+    add_successful_go
+    run_installer
+    [[ $status -eq 0 ]] || fail "Claude-only installation failed: $output"
+    [[ "$output" != *"agent(codex/claude/opencode)"* ]] || fail "installed Claude was reported missing"
     assert_no_installer_artifacts
     rm -rf "$fixture"
 }
@@ -353,10 +364,11 @@ test_publication_move_failure_restores_previous_binary() {
 test_unknown_distribution_with_prerequisites_is_supported
 test_all_missing_are_reported_before_mutation
 test_missing_go_is_rejected_before_mutation
-test_missing_codex_is_never_installed_or_configured
+test_missing_agent_is_never_installed_or_configured
 test_partial_missing_list_and_cancellation_do_not_mutate
 test_major_package_manager_commands
 test_debian_fdfind_satisfies_prerequisite
+test_claude_only_satisfies_agent_prerequisite
 test_approved_install_uses_one_exact_sudo_call_then_builds
 test_build_failure_preserves_existing_binary_and_cleans_temp
 test_cleanup_failure_is_reported_as_failure
