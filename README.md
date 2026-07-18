@@ -1,6 +1,6 @@
 # Blindfold
 
-Blindfold launches Codex inside a Bubblewrap mount namespace on Fedora Linux.
+Blindfold launches Codex inside a Bubblewrap mount namespace on Linux.
 The project remains live and writable, while exact paths selected by the user
 are replaced inside the sandbox with inaccessible mount points. The same view
 is inherited by shells, interpreters, test runners, local Codex subagents, and
@@ -20,10 +20,11 @@ Blindfold fails closed: an invalid policy, unresolved required path, missing
 prerequisite, or Bubblewrap setup failure stops startup instead of launching an
 unsandboxed or partially protected Codex.
 
-## Install on Fedora
+## Install on Linux
 
 Blindfold requires Go, Codex already installed and configured by you, and the
-Fedora packages `bubblewrap`, `fd-find`, and `fzf`. From this repository:
+commands `bwrap`, `fd` or `fdfind`, and `fzf`. Bubblewrap 0.11.0 or newer is
+required. From this repository:
 
 ```sh
 ./scripts/install.sh
@@ -31,14 +32,18 @@ export PATH="$HOME/.local/bin:$PATH"
 blind version
 ```
 
-The installer detects prerequisites before changing the system. If Fedora
-packages are missing, it shows the exact `sudo dnf install ...` command and asks
-before running it. It never installs or configures Codex. It builds Blindfold,
-installs it as `~/.local/bin/blind`, and verifies `blind version`.
+The installer detects prerequisites before changing the system. When packages
+are missing, it supports `apt-get` (Debian and Ubuntu), `dnf` (Fedora-family),
+`pacman` (Arch-family), and `zypper` (openSUSE). It displays the exact `sudo`
+command and asks before running it. Other Linux distributions work when the
+required commands are already installed; otherwise the installer reports the
+packages for you to install manually.
 
-Only Fedora is supported by the MVP. Release acceptance still requires the
-manual Fedora checks described below; passing unit tests or running this demo on
-another distribution is not evidence of Fedora acceptance.
+The installer never installs or configures Codex. It builds Blindfold, installs
+it as `~/.local/bin/blind`, and verifies `blind version`. Distribution package
+versions vary: for example, older stable releases may ship Bubblewrap older than
+0.11.0 and therefore require a newer trusted package source or a distribution
+upgrade.
 
 ## Set up a project
 
@@ -204,13 +209,13 @@ expand the guarantee beyond the documented filesystem boundary.
 
 - `blind` is not found: add `$HOME/.local/bin` to `PATH`, or invoke
   `$HOME/.local/bin/blind` directly.
-- `bwrap`, `fd`, or `fzf` is missing: rerun `scripts/install.sh`; review and
-  approve its displayed Fedora `dnf` command if appropriate.
+- `bwrap`, `fd`/`fdfind`, or `fzf` is missing: rerun `scripts/install.sh` and
+  review its displayed package-manager command.
 - `codex` or `go` is missing: install it yourself, configure Codex, and rerun the
   installer. Blindfold deliberately does neither.
 - Bubblewrap reports that namespaces are unavailable: enable unprivileged user
-  namespaces according to the Fedora host's security policy. Blindfold has no
-  unsandboxed fallback.
+  namespaces according to your distribution's security policy. Blindfold has
+  no unsandboxed fallback.
 - no policy is found: run `blind init` at the intended project root, then invoke
   Blindfold from that directory or a descendant.
 - a required path is missing or invalid: correct the exact policy path, or mark
@@ -218,12 +223,12 @@ expand the guarantee beyond the documented filesystem boundary.
   `blind explain`.
 - Git commands fail: check whether `.git` is denied. Remove that deny only if
   exposing repository metadata is the intended tradeoff.
-- demo setup reports that Git is missing: install Git with Fedora's `git`
+- demo setup reports that Git is missing: install your distribution's `git`
   package, then rerun `scripts/demo.sh --setup`.
 - a filename is still listed: denial means inaccessible, not invisible;
   metadata-only operations such as `stat` may succeed.
 
-## Manual Fedora acceptance
+## Manual Linux acceptance
 
 Before a release or Build Week claim, build with the repository's declared Go
 version; run unit tests, the mandatory Bubblewrap security suite, and `go vet`;
@@ -231,6 +236,8 @@ exercise `blind init` cancellation and selection; and run interactive
 `blind codex` checks for terminal I/O, resize, interruption, and exit. Repeat
 the fake denied reads with `cat`, Python, and generated Go, confirm a live
 allowed edit, compare `blind explain` and `blind dry-run` with the policy, and
-confirm terminating the parent terminal ends the sandboxed process tree. Record
-the exact output. These are manual Fedora checks, not results asserted by this
-README.
+confirm terminating the parent terminal ends the sandboxed process tree. Repeat
+the checks on every distribution claimed for a release and record the exact
+output. The repository currently contains Fedora acceptance evidence; CI on
+Ubuntu verifies builds and non-security tests but is not a substitute for the
+manual Bubblewrap security run.
