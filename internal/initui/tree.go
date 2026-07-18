@@ -113,7 +113,7 @@ func readTreeEntries(directory string) ([]treeEntry, error) {
 	}
 	entries := make([]treeEntry, 0, len(directoryEntries))
 	for _, entry := range directoryEntries {
-		if entry.Name() == ".git" || entry.Name() == policyName {
+		if entry.Name() == policyName {
 			continue
 		}
 		entries = append(entries, treeEntry{name: entry.Name(), isDir: entry.IsDir()})

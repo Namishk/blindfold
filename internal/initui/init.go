@@ -176,7 +176,7 @@ func run(project string, input io.Reader, output, warnings io.Writer, process Pr
 	if gitErr != nil && !errors.Is(gitErr, os.ErrNotExist) {
 		return fmt.Errorf("inspect Git metadata: %w", gitErr)
 	}
-	if gitErr == nil && (gitInfo.IsDir() || gitInfo.Mode().IsRegular()) {
+	if !usedTreeBrowser && gitErr == nil && (gitInfo.IsDir() || gitInfo.Mode().IsRegular()) {
 		if _, err := fmt.Fprintln(warnings, "blind: warning: denying .git disables Git inside Blindfold until mediation exists"); err != nil {
 			return fmt.Errorf("write Git warning: %w", err)
 		}
@@ -191,11 +191,25 @@ func run(project string, input io.Reader, output, warnings io.Writer, process Pr
 			rules = append(rules, ".git")
 		}
 	}
+	if usedTreeBrowser && containsPath(rules, ".git") {
+		if _, err := fmt.Fprintln(warnings, "blind: warning: denying .git disables Git inside Blindfold until mediation exists"); err != nil {
+			return fmt.Errorf("write Git warning: %w", err)
+		}
+	}
 	if len(rules) == 0 {
 		return ErrCancelled
 	}
 	rules = uniqueSorted(rules)
 	return createPolicy(destination, rules)
+}
+
+func containsPath(paths []string, wanted string) bool {
+	for _, path := range paths {
+		if path == wanted {
+			return true
+		}
+	}
+	return false
 }
 
 func selectedProjectPath(root, entry string) (string, error) {
