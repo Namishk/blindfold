@@ -10,8 +10,14 @@ import (
 )
 
 type rawPolicy struct {
-	Version *int          `toml:"version"`
-	Paths   []rawPathRule `toml:"paths"`
+	Version  *int          `toml:"version"`
+	Paths    []rawPathRule `toml:"paths"`
+	Settings rawSettings   `toml:"settings"`
+}
+
+type rawSettings struct {
+	Network    string `toml:"network"`
+	GitHistory string `toml:"git_history"`
 }
 
 type rawPathRule struct {
@@ -72,8 +78,21 @@ func validate(raw rawPolicy) (Policy, error) {
 	}
 
 	policy := Policy{
-		Version: *raw.Version,
-		Paths:   make([]PathRule, len(raw.Paths)),
+		Version:  *raw.Version,
+		Paths:    make([]PathRule, len(raw.Paths)),
+		Settings: Settings{Network: NetworkShared, GitHistory: GitHistoryVisible},
+	}
+	if raw.Settings.Network != "" {
+		policy.Settings.Network = NetworkAccess(raw.Settings.Network)
+	}
+	if policy.Settings.Network != NetworkShared && policy.Settings.Network != NetworkIsolated {
+		return Policy{}, fmt.Errorf("settings.network %q is unsupported", policy.Settings.Network)
+	}
+	if raw.Settings.GitHistory != "" {
+		policy.Settings.GitHistory = GitHistory(raw.Settings.GitHistory)
+	}
+	if policy.Settings.GitHistory != GitHistoryVisible && policy.Settings.GitHistory != GitHistoryHidden {
+		return Policy{}, fmt.Errorf("settings.git_history %q is unsupported", policy.Settings.GitHistory)
 	}
 	for index, rawRule := range raw.Paths {
 		rule, err := validatePathRule(rawRule)

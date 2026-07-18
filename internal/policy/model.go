@@ -11,8 +11,28 @@ const (
 )
 
 type Policy struct {
-	Version int
-	Paths   []PathRule
+	Version  int
+	Paths    []PathRule
+	Settings Settings
+}
+
+type NetworkAccess string
+
+const (
+	NetworkShared   NetworkAccess = "shared"
+	NetworkIsolated NetworkAccess = "isolated"
+)
+
+type GitHistory string
+
+const (
+	GitHistoryVisible GitHistory = "visible"
+	GitHistoryHidden  GitHistory = "hidden"
+)
+
+type Settings struct {
+	Network    NetworkAccess
+	GitHistory GitHistory
 }
 
 type PathRule struct {

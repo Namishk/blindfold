@@ -3,6 +3,7 @@ package policy
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -165,6 +166,40 @@ func TestLoadRejectsPolicySymlink(t *testing.T) {
 
 	if err == nil || !strings.Contains(err.Error(), "policy must be a regular file") {
 		t.Fatalf("Load() error = %v, want regular file error", err)
+	}
+}
+
+func TestLoadPolicySettingsAndDefaults(t *testing.T) {
+	configuredPath := writePolicy(t, "version = 1\n[settings]\nnetwork = \"isolated\"\ngit_history = \"hidden\"\n")
+	configured, err := Load(configuredPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantConfigured := Settings{Network: NetworkIsolated, GitHistory: GitHistoryHidden}
+	if configured.Settings != wantConfigured {
+		t.Fatalf("settings = %#v, want %#v", configured.Settings, wantConfigured)
+	}
+
+	defaultPath := writePolicy(t, "version = 1\n")
+	defaults, err := Load(defaultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDefaults := Settings{Network: NetworkShared, GitHistory: GitHistoryVisible}
+	if defaults.Settings != wantDefaults {
+		t.Fatalf("settings = %#v, want %#v", defaults.Settings, wantDefaults)
+	}
+}
+
+func TestLoadRejectsUnsupportedSettings(t *testing.T) {
+	for _, contents := range []string{
+		"version = 1\n[settings]\nnetwork = \"filtered\"\n",
+		"version = 1\n[settings]\ngit_history = \"partial\"\n",
+	} {
+		path := writePolicy(t, contents)
+		if policy, err := Load(path); err == nil || !reflect.DeepEqual(policy, Policy{}) {
+			t.Fatalf("policy = %#v, error = %v", policy, err)
+		}
 	}
 }
 
