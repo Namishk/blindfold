@@ -21,3 +21,9 @@ type PathRule struct {
 	Optional bool
 	Reason   string
 }
+
+type ResolvedPathRule struct {
+	Rule          PathRule
+	AbsolutePath  string
+	CanonicalPath string
+}
