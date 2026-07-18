@@ -50,10 +50,22 @@ blind init
 # equivalent from elsewhere: blind init /path/to/project
 ```
 
-`blind init` uses `fd` and `fzf` to write exact selected paths to
-`.blindfold.toml`. It does not import `.gitignore`: ignore rules are hints, not
-a security policy. It refuses to overwrite an existing policy and does not
-preview selected file contents.
+`blind init` writes exact protected paths to `.blindfold.toml` through three
+interactive steps:
+
+1. If `.env` exists, choose whether to protect it.
+2. If `.gitignore` exists, choose **Yes** to protect every currently matched
+   path, **Custom** to select from the complete matched file and directory list,
+   or **Manual** to import nothing from `.gitignore`.
+3. Browse the project tree. Use Up/Down to move, Right to enter a directory,
+   Left to return to its parent, Space to toggle file or directory checkboxes,
+   and Enter to submit all selections.
+
+Git ignore rules remain hints rather than an automatic security policy: only
+the option chosen in step 2 is written. Selecting `.git` in the tree is allowed,
+but Blindfold warns that denying it disables Git inside the sandbox. The
+initializer refuses to overwrite an existing policy and never previews file
+contents.
 
 Inspect before launching:
 
