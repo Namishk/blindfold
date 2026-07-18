@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -8,6 +9,15 @@ import (
 
 	"blindfold/internal/policy"
 )
+
+func closePlanFiles(t *testing.T, plan Plan) {
+	t.Helper()
+	for _, file := range plan.ExtraFiles {
+		if err := file.Close(); err != nil {
+			t.Errorf("close plan descriptor: %v", err)
+		}
+	}
+}
 
 type planFixture struct {
 	root       string
@@ -88,12 +98,12 @@ func TestBuildPlanOrdersLogicalMounts(t *testing.T) {
 		resolvedRule(denyDirectory, policy.AccessDeny, "credentials"),
 	}, []string{implicitFile})
 
-	plan, err := BuildPlan("/usr/bin/codex", fixture.project, fixture.codexHome, effective)
+	plan, err := BuildPlan("/usr/bin/bwrap", fixture.project, fixture.codexHome, effective)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := Plan{
-		Executable: "/usr/bin/codex",
+		Executable: "/usr/bin/bwrap",
 		Mounts: []MountExplanation{
 			{Operation: MountBaseHostReadOnly, SourcePath: "/", TargetPath: "/"},
 			{Operation: MountProjectReadWrite, SourcePath: fixture.project, TargetPath: fixture.project},
@@ -120,7 +130,7 @@ func TestBuildPlanOrdersCoalescedRules(t *testing.T) {
 		resolvedRule(fixture.policyPath, policy.AccessReadOnly, "declared explicitly"),
 	}, []string{implicit})
 
-	plan, err := BuildPlan("/usr/bin/codex", fixture.project, fixture.codexHome, effective)
+	plan, err := BuildPlan("/usr/bin/bwrap", fixture.project, fixture.codexHome, effective)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +157,7 @@ func TestBuildPlanUsesDefensiveEffectivePolicyCopies(t *testing.T) {
 	rules[0].CanonicalPath = "/forged"
 	warnings[0] = "forged"
 
-	plan, err := BuildPlan("/usr/bin/codex", fixture.project, fixture.codexHome, effective)
+	plan, err := BuildPlan("/usr/bin/bwrap", fixture.project, fixture.codexHome, effective)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,12 +180,12 @@ func TestBuildPlanRejectsInvalidInputsWithZeroPlan(t *testing.T) {
 		codexHome  string
 		effective  policy.EffectivePolicy
 	}{
-		{name: "zero policy", executable: "/usr/bin/codex", project: fixture.project, codexHome: fixture.codexHome},
+		{name: "zero policy", executable: "/usr/bin/bwrap", project: fixture.project, codexHome: fixture.codexHome},
 		{name: "empty executable", project: fixture.project, codexHome: fixture.codexHome, effective: valid},
 		{name: "relative executable", executable: "codex", project: fixture.project, codexHome: fixture.codexHome, effective: valid},
-		{name: "unclean project", executable: "/usr/bin/codex", project: fixture.project + "/.", codexHome: fixture.codexHome, effective: valid},
-		{name: "relative Codex state", executable: "/usr/bin/codex", project: fixture.project, codexHome: "codex", effective: valid},
-		{name: "missing Codex state", executable: "/usr/bin/codex", project: fixture.project, codexHome: filepath.Join(fixture.root, "missing"), effective: valid},
+		{name: "unclean project", executable: "/usr/bin/bwrap", project: fixture.project + "/.", codexHome: fixture.codexHome, effective: valid},
+		{name: "relative Codex state", executable: "/usr/bin/bwrap", project: fixture.project, codexHome: "codex", effective: valid},
+		{name: "missing Codex state", executable: "/usr/bin/bwrap", project: fixture.project, codexHome: filepath.Join(fixture.root, "missing"), effective: valid},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -197,7 +207,160 @@ func TestBuildPlanDoesNotInspectExecutableOrProtectedContents(t *testing.T) {
 		resolvedRule(protected, policy.AccessDeny, "fake secret"),
 	}, nil)
 
-	if _, err := BuildPlan("/path/that/does/not/exist", fixture.project, fixture.codexHome, effective); err != nil {
+	if _, err := BuildPlan("/path/to/nonexistent/bwrap", fixture.project, fixture.codexHome, effective); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestBuildBubblewrapPlanCompilesExactArgumentsAndExplanations(t *testing.T) {
+	fixture := newPlanFixture(t)
+	rw := fixture.directory(t, "rw")
+	ro := fixture.file(t, "ro")
+	denyFileOne := fixture.file(t, "deny-a")
+	denyFileTwo := fixture.file(t, "deny-b")
+	denyDirectory := fixture.directory(t, "deny-directory")
+	gitWritable := fixture.directory(t, "git-writable")
+	gitDeny := fixture.directory(t, "git-deny")
+	effective := validatePlanPolicy(t, fixture, []policy.ResolvedPathRule{
+		resolvedRule(rw, policy.AccessReadWrite, "build output"),
+		resolvedRule(ro, policy.AccessReadOnly, "reference"),
+		resolvedRule(denyFileOne, policy.AccessDeny, "secret one"),
+		resolvedRule(denyFileTwo, policy.AccessDeny, "secret two"),
+		resolvedRule(denyDirectory, policy.AccessDeny, "secret directory"),
+	}, nil)
+	logical, err := BuildPlan("/usr/bin/bwrap", fixture.project, fixture.codexHome, effective)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := BuildBubblewrapPlan(logical, "/usr/bin/codex", fixture.project, []string{"exec", "printf '%s'", "--", "$HOME"}, []GitTarget{
+		{Path: gitWritable, Disposition: GitTargetDispositionWritable},
+		{Path: gitDeny, Disposition: GitTargetDispositionDeny},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closePlanFiles(t, plan)
+	wantArgs := []string{
+		"--unshare-all", "--share-net", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
+		"--ro-bind", "/", "/",
+		"--bind", fixture.project, fixture.project,
+		"--bind", fixture.codexHome, fixture.codexHome,
+		"--bind", gitWritable, gitWritable,
+		"--bind", rw, rw,
+		"--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/var/tmp",
+		"--ro-bind", ro, ro,
+		"--tmpfs", gitDeny, "--chmod", "000", gitDeny, "--remount-ro", gitDeny,
+		"--perms", "000", "--ro-bind-data", "3", denyFileOne,
+		"--perms", "000", "--ro-bind-data", "4", denyFileTwo,
+		"--tmpfs", denyDirectory, "--chmod", "000", denyDirectory, "--remount-ro", denyDirectory,
+		"--ro-bind", fixture.policyPath, fixture.policyPath,
+		"--chdir", fixture.project, "--", "/usr/bin/codex", "--dangerously-bypass-approvals-and-sandbox",
+		"exec", "printf '%s'", "--", "$HOME",
+	}
+	if !reflect.DeepEqual(plan.Args, wantArgs) {
+		t.Fatalf("args mismatch\n got: %#v\nwant: %#v", plan.Args, wantArgs)
+	}
+	wantMounts := []MountExplanation{
+		{Operation: MountBaseHostReadOnly, SourcePath: "/", TargetPath: "/"},
+		{Operation: MountProjectReadWrite, SourcePath: fixture.project, TargetPath: fixture.project},
+		{Operation: MountCodexStateReadWrite, SourcePath: fixture.codexHome, TargetPath: fixture.codexHome},
+		{Operation: MountGitExternalReadWrite, SourcePath: gitWritable, TargetPath: gitWritable},
+		{Operation: MountUserReadWrite, SourcePath: rw, TargetPath: rw, RuleOrigin: policy.RuleOriginExplicit, Reason: "build output"},
+		{Operation: MountPrivateProc, TargetPath: "/proc"},
+		{Operation: MountPrivateDev, TargetPath: "/dev"},
+		{Operation: MountPrivateTmp, TargetPath: "/tmp"},
+		{Operation: MountPrivateTmp, TargetPath: "/var/tmp"},
+		{Operation: MountUserReadOnly, SourcePath: ro, TargetPath: ro, RuleOrigin: policy.RuleOriginExplicit, Reason: "reference"},
+		{Operation: MountGitExternalDenyDirectory, TargetPath: gitDeny},
+		{Operation: MountDenyFile, TargetPath: denyFileOne, RuleOrigin: policy.RuleOriginExplicit, Reason: "secret one"},
+		{Operation: MountDenyFile, TargetPath: denyFileTwo, RuleOrigin: policy.RuleOriginExplicit, Reason: "secret two"},
+		{Operation: MountDenyDirectory, TargetPath: denyDirectory, RuleOrigin: policy.RuleOriginExplicit, Reason: "secret directory"},
+		{Operation: MountForcedPolicyReadOnly, SourcePath: fixture.policyPath, TargetPath: fixture.policyPath, RuleOrigin: policy.RuleOriginPolicy},
+	}
+	if !reflect.DeepEqual(plan.Mounts, wantMounts) {
+		t.Fatalf("mounts mismatch\n got: %#v\nwant: %#v", plan.Mounts, wantMounts)
+	}
+	if plan.Executable != "/usr/bin/bwrap" || len(plan.ExtraFiles) != 2 {
+		t.Fatalf("compiled plan = %#v", plan)
+	}
+	for _, file := range plan.ExtraFiles {
+		if _, err := file.Stat(); err != nil {
+			t.Fatalf("deny descriptor is not live: %v", err)
+		}
+	}
+}
+
+func TestBuildBubblewrapPlanClosesDescriptorsAndReturnsZeroPlanOnFailure(t *testing.T) {
+	fixture := newPlanFixture(t)
+	first := fixture.file(t, "deny-first")
+	second := fixture.file(t, "deny-second")
+	effective := validatePlanPolicy(t, fixture, []policy.ResolvedPathRule{
+		resolvedRule(first, policy.AccessDeny, "first"),
+		resolvedRule(second, policy.AccessDeny, "second"),
+	}, nil)
+	logical, err := BuildPlan("/usr/bin/bwrap", fixture.project, fixture.codexHome, effective)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var opened *os.File
+	calls := 0
+	opener := func(path string, flag int, mode os.FileMode) (*os.File, error) {
+		calls++
+		if calls == 2 {
+			return nil, errors.New("injected open failure")
+		}
+		file, err := os.OpenFile(path, flag, mode)
+		opened = file
+		return file, err
+	}
+	plan, err := buildBubblewrapPlan(logical, "/usr/bin/codex", fixture.project, nil, nil, opener)
+	if err == nil || !reflect.DeepEqual(plan, Plan{}) {
+		t.Fatalf("plan = %#v, error = %v", plan, err)
+	}
+	if _, statErr := opened.Stat(); !errors.Is(statErr, os.ErrClosed) {
+		t.Fatalf("opened descriptor Stat error = %v, want closed", statErr)
+	}
+}
+
+func TestBuildBubblewrapPlanValidatesGitTargetsAndLogicalPlan(t *testing.T) {
+	fixture := newPlanFixture(t)
+	denied := fixture.directory(t, "denied")
+	effective := validatePlanPolicy(t, fixture, []policy.ResolvedPathRule{resolvedRule(denied, policy.AccessDeny, "deny")}, nil)
+	logical, err := BuildPlan("/usr/bin/bwrap", fixture.project, fixture.codexHome, effective)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name    string
+		mutate  func(Plan) Plan
+		codex   string
+		cwd     string
+		targets []GitTarget
+	}{
+		{name: "empty Bubblewrap executable", mutate: func(plan Plan) Plan { plan.Executable = ""; return plan }, codex: "/usr/bin/codex", cwd: fixture.project},
+		{name: "preexisting args", mutate: func(plan Plan) Plan { plan.Args = []string{"--bad"}; return plan }, codex: "/usr/bin/codex", cwd: fixture.project},
+		{name: "relative Codex executable", mutate: func(plan Plan) Plan { return plan }, codex: "codex", cwd: fixture.project},
+		{name: "missing working directory", mutate: func(plan Plan) Plan { return plan }, codex: "/usr/bin/codex", cwd: filepath.Join(fixture.root, "missing")},
+		{name: "malformed logical order", mutate: func(plan Plan) Plan {
+			plan.Mounts[3].Operation = MountUserReadOnly
+			plan.Mounts = append(plan.Mounts[:4], append([]MountExplanation{{Operation: MountUserReadWrite}}, plan.Mounts[4:]...)...)
+			return plan
+		}, codex: "/usr/bin/codex", cwd: fixture.project},
+		{name: "conflicting Git dispositions", mutate: func(plan Plan) Plan { return plan }, codex: "/usr/bin/codex", cwd: fixture.project, targets: []GitTarget{{Path: denied, Disposition: GitTargetDispositionDeny}, {Path: denied, Disposition: GitTargetDispositionWritable}}},
+		{name: "Git writable conflicts with deny", mutate: func(plan Plan) Plan { return plan }, codex: "/usr/bin/codex", cwd: fixture.project, targets: []GitTarget{{Path: denied, Disposition: GitTargetDispositionWritable}}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			candidate := logical
+			candidate.Args = append([]string(nil), logical.Args...)
+			candidate.ExtraFiles = append([]*os.File(nil), logical.ExtraFiles...)
+			candidate.Mounts = append([]MountExplanation(nil), logical.Mounts...)
+			candidate.Warnings = append([]string(nil), logical.Warnings...)
+			plan, buildErr := BuildBubblewrapPlan(test.mutate(candidate), test.codex, test.cwd, nil, test.targets)
+			if buildErr == nil || !reflect.DeepEqual(plan, Plan{}) {
+				t.Fatalf("plan = %#v, error = %v", plan, buildErr)
+			}
+		})
 	}
 }
