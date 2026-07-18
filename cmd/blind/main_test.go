@@ -2,11 +2,16 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
+	"os"
+	"reflect"
 	"runtime"
 	"testing"
 
 	"blindfold/internal/policy"
+	"blindfold/internal/sandbox"
 )
 
 func TestHelpDoesNotRequirePolicy(t *testing.T) {
@@ -33,6 +38,255 @@ Blindfold runs Codex with repository-selected paths made inaccessible.
 	if stderr.String() != "" {
 		t.Fatalf("stderr = %q, want empty", stderr.String())
 	}
+}
+
+func TestCodexCommandBuildsAndRunsCompletePlan(t *testing.T) {
+	const project = "/workspace/project"
+	const workingDirectory = "/workspace/project/nested"
+	const policyPath = "/workspace/project/.blindfold.toml"
+	const controlPath = "/run/user/1000/bus"
+	const gitDeny = "/workspace/git-deny"
+	const gitWritable = "/workspace/git-writable"
+	wantForwarded := []string{"exec", "two words", "$HOME", `"quoted"`, "--", "-C", "/literal-after-separator"}
+	wantOrder := []string{"getwd", "canonical-cwd", "find", "canonical-root", "canonical-policy", "load", "home", "resolve", "controls", "git", "validate-policy", "preflight", "validate-args", "build-plan", "build-bwrap", "runner"}
+	var order []string
+	record := func(step string) { order = append(order, step) }
+	resolvedGit := policy.ResolvedPathRule{
+		Rule:          policy.PathRule{Path: ".git", Access: policy.AccessDeny},
+		AbsolutePath:  project + "/.git",
+		CanonicalPath: project + "/.git",
+	}
+	logical := sandbox.Plan{Executable: "/usr/bin/bwrap", Mounts: []sandbox.MountExplanation{{Operation: sandbox.MountBaseHostReadOnly}}}
+	complete := sandbox.Plan{Executable: "/usr/bin/bwrap", Args: []string{"--complete"}, Mounts: []sandbox.MountExplanation{{Operation: sandbox.MountBaseHostReadOnly}}}
+	dependencies := commandDependencies{
+		getwd: func() (string, error) { record("getwd"); return workingDirectory, nil },
+		evalSymlinks: func(path string) (string, error) {
+			switch path {
+			case workingDirectory:
+				record("canonical-cwd")
+			case project:
+				record("canonical-root")
+			case policyPath:
+				record("canonical-policy")
+			}
+			return path, nil
+		},
+		findPolicy: func(start string) (string, string, error) { record("find"); return policyPath, project, nil },
+		loadPolicy: func(string) (policy.Policy, error) {
+			record("load")
+			return policy.Policy{Version: 1, Paths: []policy.PathRule{resolvedGit.Rule}}, nil
+		},
+		userHomeDir: func() (string, error) { record("home"); return "/home/test", nil },
+		lookupEnv:   func(string) (string, bool) { return "", false },
+		resolvePath: func(rule policy.PathRule, _, _ string, _ policy.EnvironmentLookup) (policy.ResolvedPathRule, error) {
+			record("resolve")
+			return resolvedGit, nil
+		},
+		discoverControls: func() ([]sandbox.ControlTarget, error) {
+			record("controls")
+			return []sandbox.ControlTarget{{CanonicalPath: controlPath, Presence: sandbox.ControlPresencePresent}}, nil
+		},
+		discoverGit: func(root string, mode sandbox.GitMode) (sandbox.GitMetadata, error) {
+			record("git")
+			if root != project || mode != sandbox.GitModeDenied {
+				t.Fatalf("Git discovery = (%q, %q)", root, mode)
+			}
+			return sandbox.GitMetadata{ExternalTargets: []sandbox.GitTarget{{Path: gitDeny, Disposition: sandbox.GitTargetDispositionDeny}, {Path: gitWritable, Disposition: sandbox.GitTargetDispositionWritable}}}, nil
+		},
+		validatePolicy: func(rules []policy.ResolvedPathRule, root, activePolicy string, implicit []string) (policy.EffectivePolicy, error) {
+			record("validate-policy")
+			if !reflect.DeepEqual(rules, []policy.ResolvedPathRule{resolvedGit}) || root != project || activePolicy != policyPath || !reflect.DeepEqual(implicit, []string{controlPath, gitDeny}) {
+				t.Fatalf("policy validation inputs = (%#v, %q, %q, %#v)", rules, root, activePolicy, implicit)
+			}
+			return policy.EffectivePolicy{}, nil
+		},
+		checkPreflight: func() (sandbox.PreflightResult, error) {
+			record("preflight")
+			return sandbox.PreflightResult{BubblewrapExecutable: "/usr/bin/bwrap", CodexExecutable: "/usr/bin/codex", CodexHome: "/home/test/.codex"}, nil
+		},
+		validateArgs: func(args []string, cwd, root string) ([]string, error) {
+			record("validate-args")
+			if !reflect.DeepEqual(args, wantForwarded) || cwd != workingDirectory || root != project {
+				t.Fatalf("argument validation inputs")
+			}
+			return append([]string(nil), args...), nil
+		},
+		buildPlan: func(executable, root, codexHome string, _ policy.EffectivePolicy) (sandbox.Plan, error) {
+			record("build-plan")
+			return logical, nil
+		},
+		buildBubblewrap: func(gotLogical sandbox.Plan, codexExecutable, cwd string, args []string, targets []sandbox.GitTarget) (sandbox.Plan, error) {
+			record("build-bwrap")
+			wantTargets := []sandbox.GitTarget{{Path: gitWritable, Disposition: sandbox.GitTargetDispositionWritable}}
+			if !reflect.DeepEqual(gotLogical, logical) || codexExecutable != "/usr/bin/codex" || cwd != workingDirectory || !reflect.DeepEqual(args, wantForwarded) || !reflect.DeepEqual(targets, wantTargets) {
+				t.Fatalf("Bubblewrap compiler inputs")
+			}
+			return complete, nil
+		},
+		runPlan: func(plan sandbox.Plan) error {
+			record("runner")
+			if !reflect.DeepEqual(plan, complete) {
+				t.Fatalf("runner plan = %#v", plan)
+			}
+			return errors.New("runner returned sentinel")
+		},
+	}
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	exitCode := runWithDependencies(append([]string{"codex"}, wantForwarded...), &stdout, &stderr, dependencies)
+	if exitCode != 4 || !reflect.DeepEqual(order, wantOrder) {
+		t.Fatalf("exit = %d, order = %#v, want %#v", exitCode, order, wantOrder)
+	}
+	if stdout.String() != "" || stderr.String() != "blind: runner returned sentinel\n" {
+		t.Fatalf("stdout = %q, stderr = %q", stdout.String(), stderr.String())
+	}
+}
+
+func TestInvalidPolicyDoesNotLaunch(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(*commandDependencies)
+		want   string
+	}{
+		{name: "find", change: func(deps *commandDependencies) {
+			deps.findPolicy = func(string) (string, string, error) { return "", "", errors.New("find rejected") }
+		}, want: "blind: find rejected\n"},
+		{name: "load", change: func(deps *commandDependencies) {
+			deps.loadPolicy = func(string) (policy.Policy, error) { return policy.Policy{}, errors.New("load rejected") }
+		}, want: "blind: load rejected\n"},
+		{name: "resolve", change: func(deps *commandDependencies) {
+			deps.resolvePath = func(policy.PathRule, string, string, policy.EnvironmentLookup) (policy.ResolvedPathRule, error) {
+				return policy.ResolvedPathRule{}, errors.New("resolve rejected")
+			}
+		}, want: "blind: resolve policy rule 1: resolve rejected\n"},
+		{name: "validate", change: func(deps *commandDependencies) {
+			deps.validatePolicy = func([]policy.ResolvedPathRule, string, string, []string) (policy.EffectivePolicy, error) {
+				return policy.EffectivePolicy{}, errors.New("validate rejected")
+			}
+		}, want: "blind: validate rejected\n"},
+		{name: "outside arguments", change: func(deps *commandDependencies) {
+			deps.validateArgs = func([]string, string, string) ([]string, error) {
+				return nil, errors.New("Codex directory is outside project")
+			}
+		}, want: "blind: Codex directory is outside project\n"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			buildCalls := 0
+			deps := validFakeCommandDependencies()
+			deps.buildPlan = func(string, string, string, policy.EffectivePolicy) (sandbox.Plan, error) {
+				buildCalls++
+				return sandbox.Plan{}, nil
+			}
+			deps.buildBubblewrap = func(sandbox.Plan, string, string, []string, []sandbox.GitTarget) (sandbox.Plan, error) {
+				buildCalls++
+				return sandbox.Plan{}, nil
+			}
+			deps.runPlan = func(sandbox.Plan) error { t.Fatal("runner called after invalid policy"); return nil }
+			test.change(&deps)
+			var stdout bytes.Buffer
+			var stderr bytes.Buffer
+			exitCode := runWithDependencies([]string{"codex", "-C", "outside"}, &stdout, &stderr, deps)
+			if exitCode != 2 || buildCalls != 0 || stdout.String() != "" || stderr.String() != test.want {
+				t.Fatalf("exit = %d, builds = %d, stdout = %q, stderr = %q", exitCode, buildCalls, stdout.String(), stderr.String())
+			}
+		})
+	}
+}
+
+func validFakeCommandDependencies() commandDependencies {
+	const root = "/workspace/project"
+	const policyPath = root + "/.blindfold.toml"
+	return commandDependencies{
+		getwd:        func() (string, error) { return root, nil },
+		evalSymlinks: func(path string) (string, error) { return path, nil },
+		userHomeDir:  func() (string, error) { return "/home/test", nil },
+		lookupEnv:    func(string) (string, bool) { return "", false },
+		findPolicy:   func(string) (string, string, error) { return policyPath, root, nil },
+		loadPolicy: func(string) (policy.Policy, error) {
+			return policy.Policy{Version: 1, Paths: []policy.PathRule{{Path: "secret", Access: policy.AccessDeny}}}, nil
+		},
+		resolvePath: func(rule policy.PathRule, _ string, _ string, _ policy.EnvironmentLookup) (policy.ResolvedPathRule, error) {
+			return policy.ResolvedPathRule{Rule: rule, AbsolutePath: root + "/secret", CanonicalPath: root + "/secret"}, nil
+		},
+		discoverControls: func() ([]sandbox.ControlTarget, error) { return nil, nil },
+		discoverGit:      func(string, sandbox.GitMode) (sandbox.GitMetadata, error) { return sandbox.GitMetadata{}, nil },
+		validatePolicy: func([]policy.ResolvedPathRule, string, string, []string) (policy.EffectivePolicy, error) {
+			return policy.EffectivePolicy{}, nil
+		},
+		checkPreflight: func() (sandbox.PreflightResult, error) {
+			return sandbox.PreflightResult{BubblewrapExecutable: "/usr/bin/bwrap", CodexExecutable: "/usr/bin/codex", CodexHome: "/home/test/.codex"}, nil
+		},
+		validateArgs: func(args []string, _ string, _ string) ([]string, error) { return append([]string(nil), args...), nil },
+	}
+}
+
+func TestCodexCommandDependencyFailureDoesNotLaunch(t *testing.T) {
+	dependencies := validFakeCommandDependencies()
+	dependencies.checkPreflight = func() (sandbox.PreflightResult, error) {
+		return sandbox.PreflightResult{}, errors.New("Bubblewrap unavailable")
+	}
+	buildCalls := 0
+	dependencies.buildPlan = func(string, string, string, policy.EffectivePolicy) (sandbox.Plan, error) {
+		buildCalls++
+		return sandbox.Plan{}, nil
+	}
+	dependencies.buildBubblewrap = func(sandbox.Plan, string, string, []string, []sandbox.GitTarget) (sandbox.Plan, error) {
+		buildCalls++
+		return sandbox.Plan{}, nil
+	}
+	dependencies.runPlan = func(sandbox.Plan) error { t.Fatal("runner called after dependency failure"); return nil }
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	exitCode := runWithDependencies([]string{"codex"}, &stdout, &stderr, dependencies)
+	if exitCode != 3 || buildCalls != 0 || stdout.String() != "" || stderr.String() != "blind: Bubblewrap unavailable\n" {
+		t.Fatalf("exit = %d, builds = %d, stdout = %q, stderr = %q", exitCode, buildCalls, stdout.String(), stderr.String())
+	}
+}
+
+func TestCodexCommandPlanAndRunnerFailuresDoNotFallback(t *testing.T) {
+	t.Run("plan build", func(t *testing.T) {
+		dependencies := validFakeCommandDependencies()
+		buildCalls := 0
+		runnerCalls := 0
+		dependencies.buildPlan = func(string, string, string, policy.EffectivePolicy) (sandbox.Plan, error) {
+			buildCalls++
+			return sandbox.Plan{}, errors.New("plan rejected")
+		}
+		dependencies.buildBubblewrap = func(sandbox.Plan, string, string, []string, []sandbox.GitTarget) (sandbox.Plan, error) {
+			buildCalls++
+			return sandbox.Plan{}, nil
+		}
+		dependencies.runPlan = func(sandbox.Plan) error { runnerCalls++; return nil }
+		var stderr bytes.Buffer
+		exitCode := runWithDependencies([]string{"codex"}, io.Discard, &stderr, dependencies)
+		if exitCode != 4 || buildCalls != 1 || runnerCalls != 0 || stderr.String() != "blind: plan rejected\n" {
+			t.Fatalf("exit = %d, builds = %d, runners = %d, stderr = %q", exitCode, buildCalls, runnerCalls, stderr.String())
+		}
+	})
+	t.Run("runner", func(t *testing.T) {
+		descriptor, err := os.Open("/dev/null")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dependencies := validFakeCommandDependencies()
+		logical := sandbox.Plan{Executable: "/usr/bin/bwrap", Mounts: []sandbox.MountExplanation{{Operation: sandbox.MountBaseHostReadOnly}}}
+		complete := sandbox.Plan{Executable: "/usr/bin/bwrap", Args: []string{"--complete"}, ExtraFiles: []*os.File{descriptor}, Mounts: logical.Mounts}
+		dependencies.buildPlan = func(string, string, string, policy.EffectivePolicy) (sandbox.Plan, error) { return logical, nil }
+		dependencies.buildBubblewrap = func(sandbox.Plan, string, string, []string, []sandbox.GitTarget) (sandbox.Plan, error) {
+			return complete, nil
+		}
+		runnerCalls := 0
+		dependencies.runPlan = func(sandbox.Plan) error { runnerCalls++; return errors.New("exec failed") }
+		var stderr bytes.Buffer
+		exitCode := runWithDependencies([]string{"codex"}, io.Discard, &stderr, dependencies)
+		if exitCode != 4 || runnerCalls != 1 || stderr.String() != "blind: exec failed\n" {
+			t.Fatalf("exit = %d, runners = %d, stderr = %q", exitCode, runnerCalls, stderr.String())
+		}
+		if _, err := descriptor.Stat(); !errors.Is(err, os.ErrClosed) {
+			t.Fatalf("descriptor Stat error = %v, want closed", err)
+		}
+	})
 }
 
 func TestVersionReportsBuildGoAndPolicyVersions(t *testing.T) {
