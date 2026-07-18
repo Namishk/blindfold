@@ -200,7 +200,42 @@ func run(project string, input io.Reader, output, warnings io.Writer, process Pr
 		return ErrCancelled
 	}
 	rules = uniqueSorted(rules)
+	rules, err = compactDeniedPaths(root, rules)
+	if err != nil {
+		return err
+	}
 	return createPolicy(destination, rules)
+}
+
+func compactDeniedPaths(root string, paths []string) ([]string, error) {
+	kept := make([]string, 0, len(paths))
+	directories := make([]string, 0, len(paths))
+	for _, path := range paths {
+		absolute := filepath.Join(root, filepath.FromSlash(path))
+		isCovered := false
+		for _, directory := range directories {
+			relative, err := filepath.Rel(directory, absolute)
+			if err != nil {
+				return nil, fmt.Errorf("compare selected path %s with %s: %w", absolute, directory, err)
+			}
+			if relative != "." && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+				isCovered = true
+				break
+			}
+		}
+		if isCovered {
+			continue
+		}
+		info, err := os.Lstat(absolute)
+		if err != nil {
+			return nil, fmt.Errorf("inspect selected path %s: %w", absolute, err)
+		}
+		kept = append(kept, path)
+		if info.IsDir() {
+			directories = append(directories, absolute)
+		}
+	}
+	return kept, nil
 }
 
 func containsPath(paths []string, wanted string) bool {

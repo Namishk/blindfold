@@ -143,7 +143,7 @@ func TestInitImportsGitignoredPathsAccordingToChoice(t *testing.T) {
 		wantPaths     []string
 		wantCallCount int
 	}{
-		{name: "all", decision: "1\n", wantPaths: []string{"cache", "cache/token", "visible"}, wantCallCount: 4},
+		{name: "all", decision: "1\n", wantPaths: []string{"cache", "visible"}, wantCallCount: 4},
 		{name: "custom", decision: "2\n", customOutput: []byte("cache/token\x00"), wantPaths: []string{"cache/token", "visible"}, wantCallCount: 5},
 		{name: "manual", decision: "3\n", wantPaths: []string{"visible"}, wantCallCount: 4},
 	} {
@@ -196,6 +196,20 @@ func TestInitImportsGitignoredPathsAccordingToChoice(t *testing.T) {
 				t.Fatalf("output = %q, want .gitignore step", output.String())
 			}
 		})
+	}
+}
+
+func TestInitCompactsChildrenCoveredBySelectedDirectory(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "private"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "private", "token"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := compactDeniedPaths(root, []string{"private", "private/token"})
+	if err != nil || !reflect.DeepEqual(paths, []string{"private"}) {
+		t.Fatalf("paths = %#v, error = %v", paths, err)
 	}
 }
 
