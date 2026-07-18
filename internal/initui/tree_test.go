@@ -34,7 +34,7 @@ func TestTreeBrowserSelectsAcrossDirectoryLevels(t *testing.T) {
 	if !reflect.DeepEqual(paths, want) {
 		t.Fatalf("paths = %#v, want %#v", paths, want)
 	}
-	if !strings.Contains(output.String(), "[x] token  <read-write>") || !strings.Contains(output.String(), "Step 3/3") {
+	if !strings.Contains(output.String(), "[x] token  <read-write>") || !strings.Contains(output.String(), "Step 3/5") {
 		t.Fatalf("browser output = %q", output.String())
 	}
 }

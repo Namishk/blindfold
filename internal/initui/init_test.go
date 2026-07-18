@@ -81,7 +81,7 @@ func TestInitPicksRootAndImmediateChildrenWithExactNULArguments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "version = 1\n\n[[paths]]\npath = \"fixtures/answer\\nkey\"\naccess = \"deny\"\n\n[[paths]]\npath = \"secret file\"\naccess = \"deny\"\n"
+	const want = "version = 1\n\n[settings]\nnetwork = \"shared\"\ngit_history = \"visible\"\n\n[[paths]]\npath = \"fixtures/answer\\nkey\"\naccess = \"deny\"\n\n[[paths]]\npath = \"secret file\"\naccess = \"deny\"\n"
 	if string(contents) != want {
 		t.Fatalf("policy = %q, want %q", contents, want)
 	}
@@ -146,7 +146,7 @@ func TestInitOffersEnvProtectionBeforePathSelection(t *testing.T) {
 			if !reflect.DeepEqual(paths, test.wantPaths) {
 				t.Fatalf("paths = %#v, want %#v", paths, test.wantPaths)
 			}
-			if !strings.Contains(output.String(), "Step 1/3: Protect .env?") {
+			if !strings.Contains(output.String(), "Step 1/5: Protect .env?") {
 				t.Fatalf("output = %q, want .env step", output.String())
 			}
 		})
@@ -210,7 +210,7 @@ func TestInitImportsGitignoredPathsAccordingToChoice(t *testing.T) {
 			if len(fake.calls) != test.wantCallCount {
 				t.Fatalf("process calls = %d, want %d", len(fake.calls), test.wantCallCount)
 			}
-			if !strings.Contains(output.String(), "Step 2/3: Protect paths matched by .gitignore?") {
+			if !strings.Contains(output.String(), "Step 2/5: Protect paths matched by .gitignore?") {
 				t.Fatalf("output = %q, want .gitignore step", output.String())
 			}
 		})
@@ -461,7 +461,7 @@ func TestInitMissingDependencyAndSubprocessFailureCreateNoPolicy(t *testing.T) {
 	}
 }
 
-func TestInitWarnsBeforeSeparateGitDecision(t *testing.T) {
+func TestInitCanHideGitHistory(t *testing.T) {
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
 		t.Fatal(err)
@@ -472,19 +472,19 @@ func TestInitWarnsBeforeSeparateGitDecision(t *testing.T) {
 	fake := &fakeProcess{paths: map[string]string{"fd": "/fd", "fzf": "/fzf"}, outputs: [][]byte{[]byte("secret\x00"), []byte("secret\x00")}, errors: make([]error, 2)}
 	var output bytes.Buffer
 	var warnings bytes.Buffer
-	if err := run(root, strings.NewReader("yes\n"), &output, &warnings, fake); err != nil {
+	if err := run(root, strings.NewReader("yes\nyes\n"), &output, &warnings, fake); err != nil {
 		t.Fatal(err)
 	}
-	if output.String() != "Deny .git? [y/N] " || warnings.String() != "blind: warning: denying .git disables Git inside Blindfold until mediation exists\n" {
+	if !strings.Contains(output.String(), "Step 4/5: Allow network access?") || !strings.Contains(output.String(), "Step 5/5: Hide Git history?") || warnings.String() != "blind: warning: hiding Git history disables Git inside Blindfold until mediation exists\n" {
 		t.Fatalf("output = %q, warnings = %q", output.String(), warnings.String())
 	}
-	contents, err := os.ReadFile(filepath.Join(root, policyName))
-	if err != nil || !bytes.Contains(contents, []byte("path = \".git\"")) {
-		t.Fatalf("policy = %q, error = %v", contents, err)
+	loaded, err := policy.Load(filepath.Join(root, policyName))
+	if err != nil || loaded.Settings.GitHistory != policy.GitHistoryHidden {
+		t.Fatalf("policy = %#v, error = %v", loaded, err)
 	}
 }
 
-func TestInitGitPromptBareEnterDefaultsToNoAfterWarning(t *testing.T) {
+func TestInitSettingsBareEnterKeepCompatibilityDefaults(t *testing.T) {
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
 		t.Fatal(err)
@@ -494,16 +494,30 @@ func TestInitGitPromptBareEnterDefaultsToNoAfterWarning(t *testing.T) {
 	}
 	fake := &fakeProcess{paths: map[string]string{"fd": "/fd", "fzf": "/fzf"}, outputs: [][]byte{[]byte("secret\x00"), []byte("secret\x00")}, errors: make([]error, 2)}
 	var transcript bytes.Buffer
-	if err := run(root, strings.NewReader("\r\n"), &transcript, &transcript, fake); err != nil {
+	if err := run(root, strings.NewReader("\n\n"), &transcript, &transcript, fake); err != nil {
 		t.Fatal(err)
 	}
-	const want = "blind: warning: denying .git disables Git inside Blindfold until mediation exists\nDeny .git? [y/N] "
-	if transcript.String() != want {
-		t.Fatalf("transcript = %q, want %q", transcript.String(), want)
+	if !strings.Contains(transcript.String(), "Step 4/5: Allow network access?") || !strings.Contains(transcript.String(), "Step 5/5: Hide Git history?") {
+		t.Fatalf("transcript = %q", transcript.String())
 	}
 	loaded, err := policy.Load(filepath.Join(root, policyName))
-	if err != nil || len(loaded.Paths) != 1 || loaded.Paths[0].Path != "secret" {
+	if err != nil || len(loaded.Paths) != 1 || loaded.Paths[0].Path != "secret" || loaded.Settings.Network != policy.NetworkShared || loaded.Settings.GitHistory != policy.GitHistoryVisible {
 		t.Fatalf("loaded = %#v, error = %v", loaded, err)
+	}
+}
+
+func TestInitCanIsolateNetwork(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "secret"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeProcess{paths: map[string]string{"fd": "/fd", "fzf": "/fzf"}, outputs: [][]byte{[]byte("secret\x00"), []byte("secret\x00")}, errors: make([]error, 2)}
+	if err := run(root, strings.NewReader("no\n"), &bytes.Buffer{}, &bytes.Buffer{}, fake); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := policy.Load(filepath.Join(root, policyName))
+	if err != nil || loaded.Settings.Network != policy.NetworkIsolated {
+		t.Fatalf("settings = %#v, error = %v", loaded.Settings, err)
 	}
 }
 

@@ -76,7 +76,7 @@ func run(project string, input io.Reader, output, warnings io.Writer, process Pr
 		return fmt.Errorf("inspect .env: %w", envErr)
 	}
 	if envErr == nil && (envInfo.Mode().IsRegular() || envInfo.IsDir()) {
-		if _, err := fmt.Fprintln(output, "Step 1/3: Protect .env?"); err != nil {
+		if _, err := fmt.Fprintln(output, "Step 1/5: Protect .env?"); err != nil {
 			return fmt.Errorf("write .env prompt: %w", err)
 		}
 		if _, err := fmt.Fprint(output, "  1. Yes\n  2. No\nSelect [1]: "); err != nil {
@@ -100,7 +100,7 @@ func run(project string, input io.Reader, output, warnings io.Writer, process Pr
 		if err != nil {
 			return err
 		}
-		if _, err := fmt.Fprintln(output, "Step 2/3: Protect paths matched by .gitignore?"); err != nil {
+		if _, err := fmt.Fprintln(output, "Step 2/5: Protect paths matched by .gitignore?"); err != nil {
 			return fmt.Errorf("write .gitignore prompt: %w", err)
 		}
 		if _, err := fmt.Fprint(output, "  1. Yes (all ignored paths)\n  2. Custom\n  3. Manual (import nothing)\nSelect [3]: "); err != nil {
@@ -139,7 +139,7 @@ func run(project string, input io.Reader, output, warnings io.Writer, process Pr
 	if err != nil {
 		return err
 	}
-	if len(selected) == 0 && len(rules) == 0 {
+	if len(selected) == 0 && len(rules) == 0 && !usedTreeBrowser {
 		return ErrCancelled
 	}
 
@@ -179,31 +179,44 @@ func run(project string, input io.Reader, output, warnings io.Writer, process Pr
 		}
 	}
 
+	settings := policy.Settings{Network: policy.NetworkShared, GitHistory: policy.GitHistoryVisible}
+	if _, err := fmt.Fprintln(output, "Step 4/5: Allow network access?"); err != nil {
+		return fmt.Errorf("write network prompt: %w", err)
+	}
+	if _, err := fmt.Fprint(output, "  1. Yes (share host network)\n  2. No (isolated network)\nSelect [1]: "); err != nil {
+		return fmt.Errorf("write network choices: %w", err)
+	}
+	allowNetwork, err := readYesNoDecision(reader, "network")
+	if err != nil {
+		return err
+	}
+	if !allowNetwork {
+		settings.Network = policy.NetworkIsolated
+	}
+
 	gitInfo, gitErr := os.Lstat(filepath.Join(root, ".git"))
 	if gitErr != nil && !errors.Is(gitErr, os.ErrNotExist) {
 		return fmt.Errorf("inspect Git metadata: %w", gitErr)
 	}
-	if !usedTreeBrowser && gitErr == nil && (gitInfo.IsDir() || gitInfo.Mode().IsRegular()) {
-		if _, err := fmt.Fprintln(warnings, "blind: warning: denying .git disables Git inside Blindfold until mediation exists"); err != nil {
-			return fmt.Errorf("write Git warning: %w", err)
+	if gitErr == nil && (gitInfo.IsDir() || gitInfo.Mode().IsRegular()) {
+		if _, err := fmt.Fprintln(output, "Step 5/5: Hide Git history?"); err != nil {
+			return fmt.Errorf("write Git history prompt: %w", err)
 		}
-		if _, err := fmt.Fprint(output, "Deny .git? [y/N] "); err != nil {
-			return fmt.Errorf("write Git prompt: %w", err)
+		if _, err := fmt.Fprint(output, "  1. Yes (Git unavailable inside Blindfold)\n  2. No\nSelect [2]: "); err != nil {
+			return fmt.Errorf("write Git history choices: %w", err)
 		}
-		denyGit, err := readGitDecision(reader)
+		hideGit, err := readGitDecision(reader)
 		if err != nil {
 			return err
 		}
-		if denyGit {
-			rules = append(rules, ".git")
+		if hideGit {
+			settings.GitHistory = policy.GitHistoryHidden
+			if _, err := fmt.Fprintln(warnings, "blind: warning: hiding Git history disables Git inside Blindfold until mediation exists"); err != nil {
+				return fmt.Errorf("write Git warning: %w", err)
+			}
 		}
 	}
-	if usedTreeBrowser && (containsPath(rules, ".git") || treeAccess[".git"] == policy.AccessDeny) {
-		if _, err := fmt.Fprintln(warnings, "blind: warning: denying .git disables Git inside Blindfold until mediation exists"); err != nil {
-			return fmt.Errorf("write Git warning: %w", err)
-		}
-	}
-	if len(rules) == 0 {
+	if len(rules) == 0 && len(treeAccess) == 0 && !usedTreeBrowser {
 		return ErrCancelled
 	}
 	rules = uniqueSorted(rules)
@@ -229,7 +242,7 @@ func run(project string, input io.Reader, output, warnings io.Writer, process Pr
 		}
 	}
 	sort.Slice(configuredRules, func(left, right int) bool { return configuredRules[left].Path < configuredRules[right].Path })
-	return createPolicyRules(destination, configuredRules, os.Link)
+	return createConfiguredPolicy(destination, settings, configuredRules, os.Link)
 }
 
 func lookPathAny(process Process, names ...string) (string, error) {
@@ -273,15 +286,6 @@ func compactDeniedPaths(root string, paths []string) ([]string, error) {
 		}
 	}
 	return kept, nil
-}
-
-func containsPath(paths []string, wanted string) bool {
-	for _, path := range paths {
-		if path == wanted {
-			return true
-		}
-	}
-	return false
 }
 
 func selectedProjectPath(root, entry string) (string, error) {
@@ -565,6 +569,11 @@ func createPolicyWithPublisher(destination string, rules []string, publish func(
 }
 
 func createPolicyRules(destination string, rules []policy.PathRule, publish func(string, string) error) (returnErr error) {
+	settings := policy.Settings{Network: policy.NetworkShared, GitHistory: policy.GitHistoryVisible}
+	return createConfiguredPolicy(destination, settings, rules, publish)
+}
+
+func createConfiguredPolicy(destination string, settings policy.Settings, rules []policy.PathRule, publish func(string, string) error) (returnErr error) {
 	temporary, err := os.CreateTemp(filepath.Dir(destination), ".blindfold.toml.tmp-*")
 	if err != nil {
 		return fmt.Errorf("create temporary policy beside %s: %w", destination, err)
@@ -586,6 +595,9 @@ func createPolicyRules(destination string, rules []policy.PathRule, publish func
 	}
 	if _, err := fmt.Fprintln(temporary, "version = 1"); err != nil {
 		return fmt.Errorf("write temporary policy: %w", err)
+	}
+	if _, err := fmt.Fprintf(temporary, "\n[settings]\nnetwork = %q\ngit_history = %q\n", settings.Network, settings.GitHistory); err != nil {
+		return fmt.Errorf("write temporary policy settings: %w", err)
 	}
 	for _, rule := range rules {
 		encoded, err := tomlString(rule.Path)

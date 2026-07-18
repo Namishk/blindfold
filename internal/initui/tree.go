@@ -171,7 +171,7 @@ func readTreeEntries(directory string) ([]treeEntry, error) {
 	}
 	entries := make([]treeEntry, 0, len(directoryEntries))
 	for _, entry := range directoryEntries {
-		if entry.Name() == policyName {
+		if entry.Name() == policyName || entry.Name() == ".git" {
 			continue
 		}
 		entries = append(entries, treeEntry{name: entry.Name(), isDir: entry.IsDir()})
@@ -196,7 +196,7 @@ func renderTree(output io.Writer, root, current string, entries []treeEntry, cur
 		relativeDirectory = "/" + filepath.ToSlash(relativeDirectory)
 	}
 	var screen strings.Builder
-	screen.WriteString("\x1b[2J\x1b[HStep 3/3: Select protected files and directories\r\n")
+	screen.WriteString("\x1b[2J\x1b[HStep 3/5: Select protected files and directories\r\n")
 	screen.WriteString("Up/Down move  Space toggle  Left/Right change selected access or navigate  Backspace parent  Enter submit  Ctrl-C cancel\r\n\r\n")
 	fmt.Fprintf(&screen, "Project %s\r\n", relativeDirectory)
 	if len(entries) == 0 {
