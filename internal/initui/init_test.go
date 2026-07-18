@@ -91,6 +91,50 @@ func TestInitPicksRootAndImmediateChildrenWithExactNULArguments(t *testing.T) {
 	}
 }
 
+func TestInitOffersEnvProtectionBeforePathSelection(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		decision  string
+		wantPaths []string
+	}{
+		{name: "yes", decision: "1\n", wantPaths: []string{".env", "visible"}},
+		{name: "no", decision: "2\n", wantPaths: []string{"visible"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.WriteFile(filepath.Join(root, ".env"), []byte("secret"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "visible"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			fake := &fakeProcess{
+				paths:   map[string]string{"fd": "/fd", "fzf": "/fzf"},
+				outputs: [][]byte{[]byte("visible\x00"), []byte("visible\x00")},
+				errors:  make([]error, 2),
+			}
+			var output bytes.Buffer
+			if err := run(root, strings.NewReader(test.decision), &output, &bytes.Buffer{}, fake); err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := policy.Load(filepath.Join(root, policyName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			paths := make([]string, len(loaded.Paths))
+			for index, rule := range loaded.Paths {
+				paths[index] = rule.Path
+			}
+			if !reflect.DeepEqual(paths, test.wantPaths) {
+				t.Fatalf("paths = %#v, want %#v", paths, test.wantPaths)
+			}
+			if !strings.Contains(output.String(), "Step 1/3: Protect .env?") {
+				t.Fatalf("output = %q, want .env step", output.String())
+			}
+		})
+	}
+}
+
 func TestInitCancellationCreatesNoPolicy(t *testing.T) {
 	root := t.TempDir()
 	fake := &fakeProcess{paths: map[string]string{"fd": "/fd", "fzf": "/fzf"}, outputs: [][]byte{nil, nil}, errors: make([]error, 2)}

@@ -67,6 +67,27 @@ func run(project string, input io.Reader, output, warnings io.Writer, process Pr
 		return fmt.Errorf("find fzf executable: %w", err)
 	}
 
+	var rules []string
+	envInfo, envErr := os.Lstat(filepath.Join(root, ".env"))
+	if envErr != nil && !errors.Is(envErr, os.ErrNotExist) {
+		return fmt.Errorf("inspect .env: %w", envErr)
+	}
+	if envErr == nil && (envInfo.Mode().IsRegular() || envInfo.IsDir()) {
+		if _, err := fmt.Fprintln(output, "Step 1/3: Protect .env?"); err != nil {
+			return fmt.Errorf("write .env prompt: %w", err)
+		}
+		if _, err := fmt.Fprint(output, "  1. Yes\n  2. No\nSelect [1]: "); err != nil {
+			return fmt.Errorf("write .env choices: %w", err)
+		}
+		protectEnv, err := readYesNoDecision(input, ".env")
+		if err != nil {
+			return err
+		}
+		if protectEnv {
+			rules = append(rules, ".env")
+		}
+	}
+
 	selected, err := pick(process, fd, fzf, root, warnings)
 	if err != nil {
 		return err
@@ -75,7 +96,6 @@ func run(project string, input io.Reader, output, warnings io.Writer, process Pr
 		return ErrCancelled
 	}
 
-	var rules []string
 	for _, entry := range selected {
 		absolute, joinErr := immediateChild(root, entry)
 		if joinErr != nil {
@@ -126,6 +146,26 @@ func run(project string, input io.Reader, output, warnings io.Writer, process Pr
 	}
 	rules = uniqueSorted(rules)
 	return createPolicy(destination, rules)
+}
+
+func readYesNoDecision(input io.Reader, subject string) (bool, error) {
+	reader := bufio.NewReaderSize(input, 4096)
+	line, isPrefix, err := reader.ReadLine()
+	if isPrefix {
+		return false, fmt.Errorf("read %s decision: answer exceeds 4096 bytes", subject)
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, fmt.Errorf("read %s decision: %w", subject, err)
+	}
+	answer := strings.TrimSpace(string(line))
+	switch strings.ToLower(answer) {
+	case "", "1", "y", "yes":
+		return true, nil
+	case "2", "n", "no":
+		return false, nil
+	default:
+		return false, fmt.Errorf("read %s decision: choose 1 for Yes or 2 for No", subject)
+	}
 }
 
 func pick(process Process, fd, fzf, root string, warnings io.Writer) ([]string, error) {
