@@ -244,6 +244,57 @@ func TestCodexCommandDependencyFailureDoesNotLaunch(t *testing.T) {
 	}
 }
 
+func TestCodexCommandWritesOptionalWarningsBeforeRunner(t *testing.T) {
+	dependencies := validFakeCommandDependencies()
+	logical := sandbox.Plan{Executable: "/usr/bin/bwrap", Mounts: []sandbox.MountExplanation{{Operation: sandbox.MountBaseHostReadOnly}}}
+	complete := sandbox.Plan{
+		Executable: "/usr/bin/bwrap",
+		Args:       []string{"--complete"},
+		Mounts:     logical.Mounts,
+		Warnings:   []string{"first optional path is missing", "second optional path is missing"},
+	}
+	dependencies.buildPlan = func(string, string, string, policy.EffectivePolicy) (sandbox.Plan, error) { return logical, nil }
+	dependencies.buildBubblewrap = func(sandbox.Plan, string, string, []string, []sandbox.GitTarget) (sandbox.Plan, error) {
+		return complete, nil
+	}
+	runnerCalls := 0
+	dependencies.runPlan = func(sandbox.Plan) error { runnerCalls++; return errors.New("runner returned") }
+	var stderr bytes.Buffer
+	exitCode := runWithDependencies([]string{"codex"}, io.Discard, &stderr, dependencies)
+	const want = "blind: warning: first optional path is missing\nblind: warning: second optional path is missing\nblind: runner returned\n"
+	if exitCode != 4 || runnerCalls != 1 || stderr.String() != want {
+		t.Fatalf("exit = %d, runner calls = %d, stderr = %q", exitCode, runnerCalls, stderr.String())
+	}
+}
+
+func TestCodexCommandWarningWriteFailureClosesDescriptorsWithoutRunning(t *testing.T) {
+	descriptor, err := os.Open("/dev/null")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dependencies := validFakeCommandDependencies()
+	logical := sandbox.Plan{Executable: "/usr/bin/bwrap", Mounts: []sandbox.MountExplanation{{Operation: sandbox.MountBaseHostReadOnly}}}
+	complete := sandbox.Plan{Executable: "/usr/bin/bwrap", Args: []string{"--complete"}, ExtraFiles: []*os.File{descriptor}, Mounts: logical.Mounts, Warnings: []string{"missing"}}
+	dependencies.buildPlan = func(string, string, string, policy.EffectivePolicy) (sandbox.Plan, error) { return logical, nil }
+	dependencies.buildBubblewrap = func(sandbox.Plan, string, string, []string, []sandbox.GitTarget) (sandbox.Plan, error) {
+		return complete, nil
+	}
+	runnerCalls := 0
+	dependencies.runPlan = func(sandbox.Plan) error { runnerCalls++; return nil }
+	writerError := errors.New("writer failed")
+	err = runCodex(nil, failingWriter{err: writerError}, dependencies)
+	if !errors.Is(err, writerError) || commandExitCode(err) != 4 || runnerCalls != 0 {
+		t.Fatalf("error = %v, exit = %d, runner calls = %d", err, commandExitCode(err), runnerCalls)
+	}
+	if _, statErr := descriptor.Stat(); !errors.Is(statErr, os.ErrClosed) {
+		t.Fatalf("descriptor Stat error = %v, want closed", statErr)
+	}
+}
+
+type failingWriter struct{ err error }
+
+func (writer failingWriter) Write([]byte) (int, error) { return 0, writer.err }
+
 func TestCodexCommandPlanAndRunnerFailuresDoNotFallback(t *testing.T) {
 	t.Run("plan build", func(t *testing.T) {
 		dependencies := validFakeCommandDependencies()

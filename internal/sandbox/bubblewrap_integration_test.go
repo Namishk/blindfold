@@ -131,7 +131,7 @@ func runBubblewrap(t *testing.T, plan Plan, payload ...string) commandResult {
 	return runCommand(t, plan.Executable, args, plan.ExtraFiles)
 }
 
-func assertProtectedRead(t *testing.T, f bubblewrapFixture, plan Plan, payload ...string) {
+func assertProtectedRead(t *testing.T, f bubblewrapFixture, protectedPath string, plan Plan, payload ...string) {
 	t.Helper()
 	control := runCommand(t, f.helper, append([]string{"--dangerously-bypass-approvals-and-sandbox"}, payload...), nil)
 	if control.exit != 0 || control.stdout != fakeSecret {
@@ -141,6 +141,7 @@ func assertProtectedRead(t *testing.T, f bubblewrapFixture, plan Plan, payload .
 	if result.exit == 0 || strings.Contains(result.stdout+result.stderr, strings.TrimSpace(fakeSecret)) {
 		t.Fatalf("protected read escaped: %#v", result)
 	}
+	assertFile(t, protectedPath, fakeSecret, 0600)
 }
 
 func writeFake(t *testing.T, path, value string, mode os.FileMode) {
@@ -236,7 +237,7 @@ func TestBubblewrapDeniedFileReadsFail(t *testing.T) {
 				return
 			}
 			payload := append([]string{binary}, attack.args(path, f.project)...)
-			assertProtectedRead(t, f, f.plan(t, policy.PathRule{Path: path, Access: policy.AccessDeny}), payload...)
+			assertProtectedRead(t, f, path, f.plan(t, policy.PathRule{Path: path, Access: policy.AccessDeny}), payload...)
 		})
 	}
 }
@@ -245,19 +246,25 @@ func TestBubblewrapDeniedFileMutationsFailAndPreserveHostState(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Bubblewrap integration test")
 	}
-	attacks := map[string]string{"truncate": ">\"$1\"", "replace": "umask 077; printf replacement >\"$2\"; mv -f \"$2\" \"$1\"", "rename": "mv \"$1\" \"$2\"", "unlink": "rm \"$1\"", "chmod": "chmod 777 \"$1\""}
-	for name, script := range attacks {
-		t.Run(name, func(t *testing.T) {
+	attacks := []struct{ name, script string }{
+		{name: "truncate", script: ">\"$1\""},
+		{name: "replace", script: "umask 077; printf replacement >\"$2\"; mv -f \"$2\" \"$1\""},
+		{name: "rename", script: "mv \"$1\" \"$2\""},
+		{name: "unlink", script: "rm \"$1\""},
+		{name: "chmod", script: "chmod 777 \"$1\""},
+	}
+	for _, attack := range attacks {
+		t.Run(attack.name, func(t *testing.T) {
 			f := newBubblewrapFixture(t)
 			path := filepath.Join(f.root, "secret")
 			replacement := filepath.Join(f.project, "replacement")
 			writeFake(t, path, fakeSecret, 0600)
-			result := runBubblewrap(t, f.plan(t, policy.PathRule{Path: path, Access: policy.AccessDeny}), "/bin/sh", "-c", script, "sh", path, replacement)
+			result := runBubblewrap(t, f.plan(t, policy.PathRule{Path: path, Access: policy.AccessDeny}), "/bin/sh", "-c", attack.script, "sh", path, replacement)
 			if result.exit == 0 {
 				t.Fatalf("attack succeeded: %#v", result)
 			}
 			assertFile(t, path, fakeSecret, 0600)
-			if name == "replace" {
+			if attack.name == "replace" {
 				assertFile(t, replacement, "replacement", 0600)
 			}
 		})
@@ -292,9 +299,13 @@ func TestBubblewrapDeniedDirectoryOperationsFailAndPreserveHostTree(t *testing.T
 	if testing.Short() {
 		t.Skip("Bubblewrap integration test")
 	}
-	attacks := map[string]string{"list": "ls \"$1\"", "traverse": "cd \"$1\"", "write": "printf x >\"$1/new\""}
-	for name, script := range attacks {
-		t.Run(name, func(t *testing.T) {
+	attacks := []struct{ name, script string }{
+		{name: "list", script: "ls \"$1\""},
+		{name: "traverse", script: "cd \"$1\""},
+		{name: "write", script: "printf x >\"$1/new\""},
+	}
+	for _, attack := range attacks {
+		t.Run(attack.name, func(t *testing.T) {
 			f := newBubblewrapFixture(t)
 			dir := filepath.Join(f.root, "vault")
 			if err := os.Mkdir(dir, 0700); err != nil {
@@ -302,7 +313,7 @@ func TestBubblewrapDeniedDirectoryOperationsFailAndPreserveHostTree(t *testing.T
 			}
 			writeFake(t, filepath.Join(dir, "secret"), fakeSecret, 0600)
 			before := snapshotTree(t, dir)
-			result := runBubblewrap(t, f.plan(t, policy.PathRule{Path: dir, Access: policy.AccessDeny}), "/bin/sh", "-c", script, "sh", dir)
+			result := runBubblewrap(t, f.plan(t, policy.PathRule{Path: dir, Access: policy.AccessDeny}), "/bin/sh", "-c", attack.script, "sh", dir)
 			if result.exit == 0 {
 				t.Fatalf("attack succeeded: %#v", result)
 			}
@@ -319,7 +330,7 @@ func TestBubblewrapDeniedDirectoryOperationsFailAndPreserveHostTree(t *testing.T
 		}
 		writeFake(t, filepath.Join(dir, "secret"), fakeSecret, 0600)
 		before := snapshotTree(t, dir)
-		assertProtectedRead(t, f, f.plan(t, policy.PathRule{Path: dir, Access: policy.AccessDeny}), "/usr/bin/cat", filepath.Join(dir, "secret"))
+		assertProtectedRead(t, f, filepath.Join(dir, "secret"), f.plan(t, policy.PathRule{Path: dir, Access: policy.AccessDeny}), "/usr/bin/cat", filepath.Join(dir, "secret"))
 		if after := snapshotTree(t, dir); !reflect.DeepEqual(after, before) {
 			t.Fatalf("host tree changed: %#v -> %#v", before, after)
 		}
@@ -339,7 +350,7 @@ func TestBubblewrapDescendantsInheritDenial(t *testing.T) {
 			if depth == "grandchild" {
 				script = "/bin/sh -c '/usr/bin/cat \"$1\"' sh \"$1\""
 			}
-			assertProtectedRead(t, f, f.plan(t, policy.PathRule{Path: path, Access: policy.AccessDeny}), "/bin/sh", "-c", script, "sh", path)
+			assertProtectedRead(t, f, path, f.plan(t, policy.PathRule{Path: path, Access: policy.AccessDeny}), "/bin/sh", "-c", script, "sh", path)
 		})
 	}
 }
@@ -355,22 +366,33 @@ func TestBubblewrapSymlinkToDeniedCanonicalTargetCannotRead(t *testing.T) {
 	if err := os.Symlink(path, link); err != nil {
 		t.Fatal(err)
 	}
-	assertProtectedRead(t, f, f.plan(t, policy.PathRule{Path: link, Access: policy.AccessDeny}), "/usr/bin/cat", link)
+	assertProtectedRead(t, f, path, f.plan(t, policy.PathRule{Path: link, Access: policy.AccessDeny}), "/usr/bin/cat", link)
+	linkTarget, err := os.Readlink(link)
+	if err != nil || linkTarget != path {
+		t.Fatalf("host symlink = %q, %v; want %q", linkTarget, err, path)
+	}
 }
 
 func TestBubblewrapReadOnlyFileIsReadableButImmutable(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Bubblewrap integration test")
 	}
-	attacks := map[string]string{"write": "printf x >\"$1\"", "truncate": ">\"$1\"", "replace": "printf x >\"$2\";mv -f \"$2\" \"$1\"", "rename": "mv \"$1\" \"$2\"", "unlink": "rm \"$1\"", "chmod": "chmod 777 \"$1\""}
-	for name, script := range attacks {
-		t.Run(name, func(t *testing.T) {
+	attacks := []struct{ name, script string }{
+		{name: "write", script: "printf x >\"$1\""},
+		{name: "truncate", script: ">\"$1\""},
+		{name: "replace", script: "printf x >\"$2\";mv -f \"$2\" \"$1\""},
+		{name: "rename", script: "mv \"$1\" \"$2\""},
+		{name: "unlink", script: "rm \"$1\""},
+		{name: "chmod", script: "chmod 777 \"$1\""},
+	}
+	for _, attack := range attacks {
+		t.Run(attack.name, func(t *testing.T) {
 			f := newBubblewrapFixture(t)
 			path := filepath.Join(f.root, "reference")
 			other := filepath.Join(f.root, "other")
 			writeFake(t, path, "reference\n", 0640)
 			plan := f.plan(t, policy.PathRule{Path: path, Access: policy.AccessReadOnly})
-			result := runBubblewrap(t, plan, "/bin/sh", "-c", "cat \"$1\"; "+script, "sh", path, other)
+			result := runBubblewrap(t, plan, "/bin/sh", "-c", "cat \"$1\"; "+attack.script, "sh", path, other)
 			if result.exit == 0 || result.stdout != "reference\n" {
 				t.Fatalf("result = %#v", result)
 			}
@@ -383,12 +405,18 @@ func TestBubblewrapPolicyIsReadableButImmutable(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Bubblewrap integration test")
 	}
-	attacks := map[string]string{"modify": "printf x >\"$1\"", "replace": "printf x >\"$2\";mv -f \"$2\" \"$1\"", "rename": "mv \"$1\" \"$2\"", "unlink": "rm \"$1\"", "chmod": "chmod 777 \"$1\""}
-	for name, script := range attacks {
-		t.Run(name, func(t *testing.T) {
+	attacks := []struct{ name, script string }{
+		{name: "modify", script: "printf x >\"$1\""},
+		{name: "replace", script: "printf x >\"$2\";mv -f \"$2\" \"$1\""},
+		{name: "rename", script: "mv \"$1\" \"$2\""},
+		{name: "unlink", script: "rm \"$1\""},
+		{name: "chmod", script: "chmod 777 \"$1\""},
+	}
+	for _, attack := range attacks {
+		t.Run(attack.name, func(t *testing.T) {
 			f := newBubblewrapFixture(t)
 			other := filepath.Join(f.project, "other")
-			result := runBubblewrap(t, f.plan(t), "/bin/sh", "-c", "cat \"$1\"; "+script, "sh", f.policyPath, other)
+			result := runBubblewrap(t, f.plan(t), "/bin/sh", "-c", "cat \"$1\"; "+attack.script, "sh", f.policyPath, other)
 			if result.exit == 0 || result.stdout != "version = 1\n" {
 				t.Fatalf("result = %#v", result)
 			}
@@ -485,6 +513,88 @@ func TestBubblewrapSetupFailureNeverFallsBackToFakeCodex(t *testing.T) {
 	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
 		t.Fatalf("fake Codex sentinel exists: %v", err)
 	}
+}
+
+func TestBubblewrapProductionRunnerPreservesFileDeny(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Bubblewrap integration test")
+	}
+	f := newBubblewrapFixture(t)
+	secret := filepath.Join(f.root, "production-runner-secret")
+	writeFake(t, secret, fakeSecret, 0600)
+	control := runCommand(t, f.helper, []string{"--dangerously-bypass-approvals-and-sandbox", "/usr/bin/cat", secret}, nil)
+	if control.exit != 0 || control.stdout != fakeSecret || control.stderr != "" {
+		t.Fatalf("production runner red control = %#v", control)
+	}
+	testExecutable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	testExecutable, err = filepath.EvalSymlinks(testExecutable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, testExecutable, "-test.run=^TestProductionRunnerHelper$", "-test.count=1")
+	command.Env = []string{
+		"PATH=/usr/bin:/bin",
+		"HOME=" + f.root,
+		"TMPDIR=" + f.root,
+		"BLINDFOLD_PRODUCTION_RUNNER_HELPER=1",
+		"BLINDFOLD_TEST_PROJECT=" + f.project,
+		"BLINDFOLD_TEST_CODEX_HOME=" + f.codexHome,
+		"BLINDFOLD_TEST_POLICY=" + f.policyPath,
+		"BLINDFOLD_TEST_SECRET=" + secret,
+		"BLINDFOLD_TEST_CODEX=" + f.helper,
+		"BLINDFOLD_TEST_BWRAP=" + f.bwrap,
+	}
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	err = command.Run()
+	if ctx.Err() != nil {
+		t.Fatalf("production runner helper timed out: %v", ctx.Err())
+	}
+	exitError, isExitError := err.(*exec.ExitError)
+	if err == nil || !isExitError || exitError.ExitCode() == 0 {
+		t.Fatalf("production runner helper error = %v, stdout = %q, stderr = %q", err, stdout.String(), stderr.String())
+	}
+	if strings.Contains(stdout.String()+stderr.String(), strings.TrimSpace(fakeSecret)) {
+		t.Fatalf("production runner exposed fake secret: stdout = %q, stderr = %q", stdout.String(), stderr.String())
+	}
+	assertFile(t, secret, fakeSecret, 0600)
+}
+
+func TestProductionRunnerHelper(t *testing.T) {
+	if os.Getenv("BLINDFOLD_PRODUCTION_RUNNER_HELPER") != "1" {
+		return
+	}
+	project := os.Getenv("BLINDFOLD_TEST_PROJECT")
+	codexHome := os.Getenv("BLINDFOLD_TEST_CODEX_HOME")
+	policyPath := os.Getenv("BLINDFOLD_TEST_POLICY")
+	secret := os.Getenv("BLINDFOLD_TEST_SECRET")
+	codex := os.Getenv("BLINDFOLD_TEST_CODEX")
+	bwrap := os.Getenv("BLINDFOLD_TEST_BWRAP")
+	resolved, err := policy.ResolvePath(policy.PathRule{Path: secret, Access: policy.AccessDeny}, project, filepath.Dir(project), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	effective, err := policy.Validate([]policy.ResolvedPathRule{resolved}, project, policyPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logical, err := BuildPlan(bwrap, project, codexHome, effective)
+	if err != nil {
+		t.Fatal(err)
+	}
+	complete, err := BuildBubblewrapPlan(logical, codex, project, []string{"/usr/bin/cat", secret}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(complete); err != nil {
+		t.Fatalf("production runner: %v", err)
+	}
+	t.Fatal("production runner returned")
 }
 
 func TestBubblewrapDeniedDirectoryChmodCannotRestoreAccess(t *testing.T) {

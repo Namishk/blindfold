@@ -79,7 +79,7 @@ func runWithDependencies(args []string, stdout, stderr io.Writer, dependencies c
 		fmt.Fprintf(stdout, "blind %s (%s, policy version %d)\n", buildVersion, runtime.Version(), policy.CurrentVersion)
 		return 0
 	case "codex":
-		if err := runCodex(args[1:], dependencies); err != nil {
+		if err := runCodex(args[1:], stderr, dependencies); err != nil {
 			fmt.Fprintf(stderr, "blind: %v\n", err)
 			return commandExitCode(err)
 		}
@@ -107,7 +107,7 @@ func commandExitCode(err error) int {
 	return 4
 }
 
-func runCodex(args []string, dependencies commandDependencies) error {
+func runCodex(args []string, stderr io.Writer, dependencies commandDependencies) error {
 	workingDirectory, err := dependencies.getwd()
 	if err != nil {
 		return usageError(fmt.Errorf("find current working directory: %w", err))
@@ -187,6 +187,11 @@ func runCodex(args []string, dependencies commandDependencies) error {
 	complete, err := dependencies.buildBubblewrap(logical, preflight.CodexExecutable, workingDirectory, validatedArgs, writableGit)
 	if err != nil {
 		return launchError(closePlanDescriptors(complete, err))
+	}
+	for _, warning := range complete.Warnings {
+		if _, err := fmt.Fprintf(stderr, "blind: warning: %s\n", warning); err != nil {
+			return launchError(closePlanDescriptors(complete, fmt.Errorf("write warning: %w", err)))
+		}
 	}
 	if err := dependencies.runPlan(complete); err != nil {
 		return launchError(closePlanDescriptors(complete, err))
