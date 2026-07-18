@@ -1,0 +1,381 @@
+package initui
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"blindfold/internal/policy"
+)
+
+type processCall struct {
+	name  string
+	args  []string
+	input []byte
+}
+
+type fakeProcess struct {
+	paths   map[string]string
+	outputs [][]byte
+	errors  []error
+	calls   []processCall
+}
+
+type fakeExitError int
+
+func (err fakeExitError) Error() string { return "exit" }
+func (err fakeExitError) ExitCode() int { return int(err) }
+
+func (fake *fakeProcess) LookPath(name string) (string, error) {
+	path, ok := fake.paths[name]
+	if !ok {
+		return "", errors.New("not found")
+	}
+	return path, nil
+}
+
+func (fake *fakeProcess) Run(name string, args []string, input []byte) ([]byte, error) {
+	fake.calls = append(fake.calls, processCall{name: name, args: append([]string(nil), args...), input: append([]byte(nil), input...)})
+	index := len(fake.calls) - 1
+	return fake.outputs[index], fake.errors[index]
+}
+
+func TestInitPicksRootAndImmediateChildrenWithExactNULArguments(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "secret file"), []byte("do not read"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "fixtures"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "fixtures", "answer\nkey"), []byte("do not read"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeProcess{
+		paths: map[string]string{"fd": "/usr/bin/fd", "fzf": "/usr/bin/fzf"},
+		outputs: [][]byte{
+			[]byte("./secret file\x00./fixtures\x00"), []byte("./secret file\x00./fixtures\x00"),
+			[]byte("./answer\nkey\x00"), []byte("./answer\nkey\x00"),
+		},
+		errors: make([]error, 4),
+	}
+	if err := run(root, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}, fake); err != nil {
+		t.Fatal(err)
+	}
+	wantCalls := []processCall{
+		{name: "/usr/bin/fd", args: []string{"--hidden", "--no-ignore", "--max-depth", "1", "--exclude", ".git", "--print0", ".", root}},
+		{name: "/usr/bin/fzf", args: []string{"--read0", "--print0", "--multi"}, input: []byte("./secret file\x00./fixtures\x00")},
+		{name: "/usr/bin/fd", args: []string{"--hidden", "--no-ignore", "--max-depth", "1", "--exclude", ".git", "--print0", ".", filepath.Join(root, "fixtures")}},
+		{name: "/usr/bin/fzf", args: []string{"--read0", "--print0", "--multi"}, input: []byte("./answer\nkey\x00")},
+	}
+	if !reflect.DeepEqual(fake.calls, wantCalls) {
+		t.Fatalf("calls = %#v, want %#v", fake.calls, wantCalls)
+	}
+	policyPath := filepath.Join(root, policyName)
+	contents, err := os.ReadFile(policyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "version = 1\n\n[[paths]]\npath = \"fixtures/answer\\nkey\"\naccess = \"deny\"\n\n[[paths]]\npath = \"secret file\"\naccess = \"deny\"\n"
+	if string(contents) != want {
+		t.Fatalf("policy = %q, want %q", contents, want)
+	}
+	info, err := os.Stat(policyPath)
+	if err != nil || info.Mode().Perm() != 0o644 {
+		t.Fatalf("mode = %v, error = %v", info.Mode().Perm(), err)
+	}
+}
+
+func TestInitCancellationCreatesNoPolicy(t *testing.T) {
+	root := t.TempDir()
+	fake := &fakeProcess{paths: map[string]string{"fd": "/fd", "fzf": "/fzf"}, outputs: [][]byte{nil, nil}, errors: make([]error, 2)}
+	err := run(root, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}, fake)
+	if !errors.Is(err, ErrCancelled) {
+		t.Fatalf("error = %v, want cancellation", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, policyName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("policy stat error = %v, want not exist", err)
+	}
+}
+
+func TestInitFzfCancellationExitCreatesNoPolicy(t *testing.T) {
+	for _, exitCode := range []int{1, 130} {
+		t.Run(string(rune(exitCode)), func(t *testing.T) {
+			root := t.TempDir()
+			fake := &fakeProcess{
+				paths:   map[string]string{"fd": "/fd", "fzf": "/fzf"},
+				outputs: [][]byte{[]byte("secret\x00"), nil},
+				errors:  []error{nil, fakeExitError(exitCode)},
+			}
+			err := run(root, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}, fake)
+			if !errors.Is(err, ErrCancelled) {
+				t.Fatalf("error = %v, want cancellation", err)
+			}
+			if _, err := os.Lstat(filepath.Join(root, policyName)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("policy stat error = %v, want not exist", err)
+			}
+		})
+	}
+}
+
+func TestInitNestedFzfCancellationCreatesNoPolicy(t *testing.T) {
+	for _, exitCode := range []int{1, 130} {
+		t.Run(string(rune(exitCode)), func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.Mkdir(filepath.Join(root, "fixtures"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			fake := &fakeProcess{
+				paths: map[string]string{"fd": "/fd", "fzf": "/fzf"},
+				outputs: [][]byte{
+					[]byte("fixtures\x00"), []byte("fixtures\x00"),
+					[]byte("child\x00"), nil,
+				},
+				errors: []error{nil, nil, nil, fakeExitError(exitCode)},
+			}
+			err := run(root, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}, fake)
+			if !errors.Is(err, ErrCancelled) {
+				t.Fatalf("error = %v, want cancellation", err)
+			}
+			if _, err := os.Lstat(filepath.Join(root, policyName)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("policy stat error = %v, want not exist", err)
+			}
+		})
+	}
+}
+
+func TestInitSuccessfulEmptyNestedSelectionDeniesParent(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "fixtures"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeProcess{
+		paths:   map[string]string{"fd": "/fd", "fzf": "/fzf"},
+		outputs: [][]byte{[]byte("fixtures\x00"), []byte("fixtures\x00"), nil, nil},
+		errors:  make([]error, 4),
+	}
+	if err := run(root, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}, fake); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := policy.Load(filepath.Join(root, policyName))
+	if err != nil || len(loaded.Paths) != 1 || loaded.Paths[0].Path != "fixtures" {
+		t.Fatalf("loaded = %#v, error = %v", loaded, err)
+	}
+}
+
+func TestInitRejectsNonImmediateOrMalformedSelections(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		selection []byte
+	}{
+		{name: "parent", selection: []byte("..\x00")},
+		{name: "parent child", selection: []byte("../x\x00")},
+		{name: "absolute", selection: []byte("/tmp/x\x00")},
+		{name: "multiple components", selection: []byte("a/b\x00")},
+		{name: "empty", selection: []byte("\x00")},
+		{name: "dot", selection: []byte(".\x00")},
+		{name: "missing NUL", selection: []byte("secret")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			outside := filepath.Join(filepath.Dir(root), "x")
+			if err := os.WriteFile(outside, []byte("outside"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			fake := &fakeProcess{
+				paths:   map[string]string{"fd": "/fd", "fzf": "/fzf"},
+				outputs: [][]byte{test.selection, test.selection},
+				errors:  make([]error, 2),
+			}
+			err := run(root, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}, fake)
+			if err == nil || !strings.Contains(err.Error(), "select paths") {
+				t.Fatalf("error = %v, want invalid selection", err)
+			}
+			if len(fake.calls) != 2 {
+				t.Fatalf("process calls = %d, want only fd and fzf", len(fake.calls))
+			}
+			if _, err := os.Lstat(filepath.Join(root, policyName)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("policy stat error = %v, want not exist", err)
+			}
+			contents, readErr := os.ReadFile(outside)
+			if readErr != nil || string(contents) != "outside" {
+				t.Fatalf("outside contents = %q, error = %v", contents, readErr)
+			}
+		})
+	}
+}
+
+func TestInitMissingDependencyAndSubprocessFailureCreateNoPolicy(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		fake *fakeProcess
+		want string
+	}{
+		{name: "missing fzf", fake: &fakeProcess{paths: map[string]string{"fd": "/fd"}}, want: "find fzf executable"},
+		{name: "fd failure", fake: &fakeProcess{paths: map[string]string{"fd": "/fd", "fzf": "/fzf"}, outputs: [][]byte{nil}, errors: []error{errors.New("boom")}}, want: "enumerate paths"},
+		{name: "fzf failure", fake: &fakeProcess{paths: map[string]string{"fd": "/fd", "fzf": "/fzf"}, outputs: [][]byte{[]byte("x\x00"), nil}, errors: []error{nil, errors.New("boom")}}, want: "select paths"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			err := run(root, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}, test.fake)
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("error = %v, want containing %q", err, test.want)
+			}
+			if _, err := os.Stat(filepath.Join(root, policyName)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("policy stat error = %v, want not exist", err)
+			}
+		})
+	}
+}
+
+func TestInitWarnsBeforeSeparateGitDecision(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "secret"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeProcess{paths: map[string]string{"fd": "/fd", "fzf": "/fzf"}, outputs: [][]byte{[]byte("secret\x00"), []byte("secret\x00")}, errors: make([]error, 2)}
+	var output bytes.Buffer
+	var warnings bytes.Buffer
+	if err := run(root, strings.NewReader("yes\n"), &output, &warnings, fake); err != nil {
+		t.Fatal(err)
+	}
+	if output.String() != "Deny .git? [y/N] " || warnings.String() != "blind: warning: denying .git disables Git inside Blindfold until mediation exists\n" {
+		t.Fatalf("output = %q, warnings = %q", output.String(), warnings.String())
+	}
+	contents, err := os.ReadFile(filepath.Join(root, policyName))
+	if err != nil || !bytes.Contains(contents, []byte("path = \".git\"")) {
+		t.Fatalf("policy = %q, error = %v", contents, err)
+	}
+}
+
+func TestInitGitPromptBareEnterDefaultsToNoAfterWarning(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "secret"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeProcess{paths: map[string]string{"fd": "/fd", "fzf": "/fzf"}, outputs: [][]byte{[]byte("secret\x00"), []byte("secret\x00")}, errors: make([]error, 2)}
+	var transcript bytes.Buffer
+	if err := run(root, strings.NewReader("\r\n"), &transcript, &transcript, fake); err != nil {
+		t.Fatal(err)
+	}
+	const want = "blind: warning: denying .git disables Git inside Blindfold until mediation exists\nDeny .git? [y/N] "
+	if transcript.String() != want {
+		t.Fatalf("transcript = %q, want %q", transcript.String(), want)
+	}
+	loaded, err := policy.Load(filepath.Join(root, policyName))
+	if err != nil || len(loaded.Paths) != 1 || loaded.Paths[0].Path != "secret" {
+		t.Fatalf("loaded = %#v, error = %v", loaded, err)
+	}
+}
+
+func TestInitReportsGitIgnoredEntriesAsHintsOnly(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "ignored"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeProcess{
+		paths:   map[string]string{"fd": "/fd", "fzf": "/fzf", "git": "/git"},
+		outputs: [][]byte{[]byte("ignored\x00"), []byte("ignored\x00"), []byte("ignored\x00")},
+		errors:  make([]error, 3),
+	}
+	var warnings bytes.Buffer
+	if err := run(root, strings.NewReader("no\n"), &bytes.Buffer{}, &warnings, fake); err != nil {
+		t.Fatal(err)
+	}
+	wantCall := processCall{name: "/git", args: []string{"-C", root, "check-ignore", "--stdin", "-z"}, input: []byte("ignored\x00")}
+	if !reflect.DeepEqual(fake.calls[1], wantCall) {
+		t.Fatalf("Git call = %#v, want %#v", fake.calls[1], wantCall)
+	}
+	if !strings.Contains(warnings.String(), "ignored is Git-ignored; ignore status is not imported as policy") {
+		t.Fatalf("warnings = %q", warnings.String())
+	}
+	contents, err := os.ReadFile(filepath.Join(root, policyName))
+	if err != nil || bytes.Count(contents, []byte("[[paths]]")) != 1 {
+		t.Fatalf("policy = %q, error = %v", contents, err)
+	}
+}
+
+func TestInitRefusesExistingPolicy(t *testing.T) {
+	root := t.TempDir()
+	destination := filepath.Join(root, policyName)
+	if err := os.WriteFile(destination, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := run(root, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}, &fakeProcess{})
+	contents, readErr := os.ReadFile(destination)
+	if err == nil || readErr != nil || string(contents) != "original" {
+		t.Fatalf("error = %v, contents = %q, read error = %v", err, contents, readErr)
+	}
+}
+
+func TestInitAtomicPublisherRefusesOverwriteRace(t *testing.T) {
+	root := t.TempDir()
+	destination := filepath.Join(root, policyName)
+	publisherCalled := false
+	err := createPolicyWithPublisher(destination, []string{"secret"}, func(temporary, destination string) error {
+		publisherCalled = true
+		if _, err := os.Stat(temporary); err != nil {
+			t.Fatalf("temporary policy does not exist at publication: %v", err)
+		}
+		if err := os.WriteFile(destination, []byte("racer"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return os.Link(temporary, destination)
+	})
+	contents, readErr := os.ReadFile(destination)
+	if !publisherCalled || err == nil || !strings.Contains(err.Error(), "already exists") || readErr != nil || string(contents) != "racer" {
+		t.Fatalf("error = %v, contents = %q, read error = %v", err, contents, readErr)
+	}
+	matches, globErr := filepath.Glob(filepath.Join(root, ".blindfold.toml.tmp-*"))
+	if globErr != nil || len(matches) != 0 {
+		t.Fatalf("temporary files = %v, error = %v", matches, globErr)
+	}
+}
+
+func TestInitDeduplicatesSelectedRules(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "secret"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeProcess{paths: map[string]string{"fd": "/fd", "fzf": "/fzf"}, outputs: [][]byte{[]byte("secret\x00"), []byte("secret\x00secret\x00")}, errors: make([]error, 2)}
+	if err := run(root, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}, fake); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := policy.Load(filepath.Join(root, policyName))
+	if err != nil || len(loaded.Paths) != 1 || loaded.Paths[0].Path != "secret" {
+		t.Fatalf("loaded = %#v, error = %v", loaded, err)
+	}
+}
+
+func TestInitWritesTOMLCompatibleFilenameEscapes(t *testing.T) {
+	root := t.TempDir()
+	destination := filepath.Join(root, policyName)
+	want := []string{"quote\"", `back\slash`, "new\nline", "tab\tname", "bell\aname"}
+	if err := createPolicy(destination, want); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := policy.Load(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]string, len(loaded.Paths))
+	for index, rule := range loaded.Paths {
+		got[index] = rule.Path
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("paths = %#v, want %#v", got, want)
+	}
+}

@@ -41,6 +41,20 @@ Blindfold runs Codex with repository-selected paths made inaccessible.
 	}
 }
 
+func TestInitDispatchesOptionalProject(t *testing.T) {
+	dependencies := commandDependencies{initProject: func(project string, _ io.Reader, stdout, stderr io.Writer) error {
+		if project != "project" || stdout == nil || stderr == nil {
+			t.Fatalf("init inputs = (%q, %v, %v)", project, stdout, stderr)
+		}
+		return nil
+	}}
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	if exit := runWithDependencies([]string{"init", "project"}, &stdout, &stderr, dependencies); exit != 0 || stdout.Len() != 0 || stderr.Len() != 0 {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %q", exit, stdout.String(), stderr.String())
+	}
+}
+
 func TestCodexCommandBuildsAndRunsCompletePlan(t *testing.T) {
 	const project = "/workspace/project"
 	const workingDirectory = "/workspace/project/nested"

@@ -10,6 +10,7 @@ import (
 	"runtime"
 
 	"blindfold/internal/explain"
+	"blindfold/internal/initui"
 	"blindfold/internal/policy"
 	"blindfold/internal/sandbox"
 )
@@ -25,6 +26,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 type commandDependencies struct {
+	initProject      func(string, io.Reader, io.Writer, io.Writer) error
 	getwd            func() (string, error)
 	evalSymlinks     func(string) (string, error)
 	userHomeDir      func() (string, error)
@@ -45,6 +47,7 @@ type commandDependencies struct {
 
 func productionDependencies() commandDependencies {
 	return commandDependencies{
+		initProject:      initui.Run,
 		getwd:            os.Getwd,
 		evalSymlinks:     filepath.EvalSymlinks,
 		userHomeDir:      os.UserHomeDir,
@@ -86,6 +89,23 @@ func runWithDependencies(args []string, stdout, stderr io.Writer, dependencies c
 		if err := runCodex(args[1:], stderr, dependencies); err != nil {
 			fmt.Fprintf(stderr, "blind: %v\n", err)
 			return commandExitCode(err)
+		}
+		return 0
+	case "init":
+		if len(args) > 2 {
+			fmt.Fprintln(stderr, "blind: init accepts at most one project argument")
+			return 2
+		}
+		project := "."
+		if len(args) == 2 {
+			project = args[1]
+		}
+		if err := dependencies.initProject(project, os.Stdin, stdout, stderr); err != nil {
+			if errors.Is(err, initui.ErrCancelled) {
+				return 0
+			}
+			fmt.Fprintf(stderr, "blind: %v\n", err)
+			return 4
 		}
 		return 0
 	case "explain":

@@ -1,0 +1,326 @@
+package initui
+
+import (
+	"bufio"
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"unicode/utf8"
+)
+
+const policyName = ".blindfold.toml"
+
+var ErrCancelled = errors.New("initialization cancelled")
+
+type Process interface {
+	LookPath(string) (string, error)
+	Run(string, []string, []byte) ([]byte, error)
+}
+
+type osProcess struct{}
+
+func (osProcess) LookPath(name string) (string, error) { return exec.LookPath(name) }
+func (osProcess) Run(name string, args []string, input []byte) ([]byte, error) {
+	command := exec.Command(name, args...)
+	command.Stdin = bytes.NewReader(input)
+	return command.Output()
+}
+
+func Run(project string, input io.Reader, output, warnings io.Writer) error {
+	return run(project, input, output, warnings, osProcess{})
+}
+
+func run(project string, input io.Reader, output, warnings io.Writer, process Process) error {
+	root, err := filepath.Abs(project)
+	if err != nil {
+		return fmt.Errorf("resolve project root %q: %w", project, err)
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return fmt.Errorf("resolve project root %s: %w", root, err)
+	}
+	info, err := os.Stat(root)
+	if err != nil {
+		return fmt.Errorf("inspect project root %s: %w", root, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("inspect project root %s: not a directory", root)
+	}
+	destination := filepath.Join(root, policyName)
+	if _, err := os.Lstat(destination); err == nil {
+		return fmt.Errorf("create policy %s: file already exists", destination)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect policy destination %s: %w", destination, err)
+	}
+	fd, err := process.LookPath("fd")
+	if err != nil {
+		return fmt.Errorf("find fd executable: %w", err)
+	}
+	fzf, err := process.LookPath("fzf")
+	if err != nil {
+		return fmt.Errorf("find fzf executable: %w", err)
+	}
+
+	selected, err := pick(process, fd, fzf, root, warnings)
+	if err != nil {
+		return err
+	}
+	if len(selected) == 0 {
+		return ErrCancelled
+	}
+
+	var rules []string
+	for _, entry := range selected {
+		absolute, joinErr := immediateChild(root, entry)
+		if joinErr != nil {
+			return joinErr
+		}
+		entryInfo, statErr := os.Stat(absolute)
+		if statErr != nil {
+			return fmt.Errorf("inspect selected path %s: %w", absolute, statErr)
+		}
+		if !entryInfo.IsDir() {
+			rules = append(rules, entry)
+			continue
+		}
+		children, pickErr := pick(process, fd, fzf, absolute, warnings)
+		if pickErr != nil {
+			return pickErr
+		}
+		if len(children) == 0 {
+			rules = append(rules, entry)
+			continue
+		}
+		for _, child := range children {
+			rules = append(rules, filepath.ToSlash(filepath.Join(entry, child)))
+		}
+	}
+
+	gitInfo, gitErr := os.Lstat(filepath.Join(root, ".git"))
+	if gitErr != nil && !errors.Is(gitErr, os.ErrNotExist) {
+		return fmt.Errorf("inspect Git metadata: %w", gitErr)
+	}
+	if gitErr == nil && (gitInfo.IsDir() || gitInfo.Mode().IsRegular()) {
+		if _, err := fmt.Fprintln(warnings, "blind: warning: denying .git disables Git inside Blindfold until mediation exists"); err != nil {
+			return fmt.Errorf("write Git warning: %w", err)
+		}
+		if _, err := fmt.Fprint(output, "Deny .git? [y/N] "); err != nil {
+			return fmt.Errorf("write Git prompt: %w", err)
+		}
+		denyGit, err := readGitDecision(input)
+		if err != nil {
+			return err
+		}
+		if denyGit {
+			rules = append(rules, ".git")
+		}
+	}
+	if len(rules) == 0 {
+		return ErrCancelled
+	}
+	rules = uniqueSorted(rules)
+	return createPolicy(destination, rules)
+}
+
+func pick(process Process, fd, fzf, root string, warnings io.Writer) ([]string, error) {
+	fdArgs := []string{"--hidden", "--no-ignore", "--max-depth", "1", "--exclude", ".git", "--print0", ".", root}
+	candidates, err := process.Run(fd, fdArgs, nil)
+	if err != nil {
+		return nil, fmt.Errorf("enumerate paths in %s with fd: %w", root, err)
+	}
+	if err := writeIgnoredHints(process, root, candidates, warnings); err != nil {
+		return nil, err
+	}
+	selection, err := process.Run(fzf, []string{"--read0", "--print0", "--multi"}, candidates)
+	if err != nil {
+		var exitErr interface{ ExitCode() int }
+		if errors.As(err, &exitErr) && (exitErr.ExitCode() == 1 || exitErr.ExitCode() == 130) {
+			return nil, ErrCancelled
+		}
+		return nil, fmt.Errorf("select paths in %s with fzf: %w", root, err)
+	}
+	return parseRecords(selection, root)
+}
+
+func readGitDecision(input io.Reader) (bool, error) {
+	reader := bufio.NewReaderSize(input, 4096)
+	line, isPrefix, err := reader.ReadLine()
+	if isPrefix {
+		return false, fmt.Errorf("read Git decision: answer exceeds 4096 bytes")
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, fmt.Errorf("read Git decision: %w", err)
+	}
+	answer := strings.TrimSpace(string(line))
+	return strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes"), nil
+}
+
+func writeIgnoredHints(process Process, root string, candidates []byte, warnings io.Writer) error {
+	if _, err := os.Lstat(filepath.Join(root, ".git")); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("inspect Git metadata in %s: %w", root, err)
+	}
+	git, err := process.LookPath("git")
+	if err != nil {
+		return nil
+	}
+	ignored, err := process.Run(git, []string{"-C", root, "check-ignore", "--stdin", "-z"}, candidates)
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			return nil
+		}
+		return fmt.Errorf("inspect Git-ignored paths in %s: %w", root, err)
+	}
+	entries, err := parseRecords(ignored, root)
+	if err != nil {
+		return fmt.Errorf("inspect Git-ignored paths: %w", err)
+	}
+	for _, entry := range entries {
+		if _, err := fmt.Fprintf(warnings, "blind: hint: %s is Git-ignored; ignore status is not imported as policy\n", entry); err != nil {
+			return fmt.Errorf("write Git-ignored hint: %w", err)
+		}
+	}
+	return nil
+}
+
+func parseRecords(data []byte, root string) ([]string, error) {
+	if len(data) == 0 {
+		return nil, nil
+	}
+	if data[len(data)-1] != 0 {
+		return nil, fmt.Errorf("select paths in %s: fzf output is not NUL terminated", root)
+	}
+	parts := bytes.Split(data[:len(data)-1], []byte{0})
+	entries := make([]string, 0, len(parts))
+	for _, part := range parts {
+		entry := strings.TrimPrefix(string(part), "./")
+		if entry == "" || entry == "." || entry == ".." || filepath.IsAbs(entry) || filepath.Clean(entry) != entry || strings.ContainsAny(entry, `/\\`) {
+			return nil, fmt.Errorf("select paths in %s: invalid entry %q", root, part)
+		}
+		entries = append(entries, filepath.ToSlash(entry))
+	}
+	return entries, nil
+}
+
+func immediateChild(root, entry string) (string, error) {
+	joined := filepath.Join(root, entry)
+	relative, err := filepath.Rel(root, joined)
+	if err != nil {
+		return "", fmt.Errorf("validate selected path %q under %s: %w", entry, root, err)
+	}
+	if relative != entry || relative == "." || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || strings.Contains(relative, string(filepath.Separator)) {
+		return "", fmt.Errorf("validate selected path %q: not an immediate child of %s", entry, root)
+	}
+	return joined, nil
+}
+
+func uniqueSorted(rules []string) []string {
+	unique := make(map[string]struct{}, len(rules))
+	for _, rule := range rules {
+		unique[rule] = struct{}{}
+	}
+	result := make([]string, 0, len(unique))
+	for rule := range unique {
+		result = append(result, rule)
+	}
+	sort.Strings(result)
+	return result
+}
+
+func createPolicy(destination string, rules []string) (returnErr error) {
+	return createPolicyWithPublisher(destination, rules, os.Link)
+}
+
+func createPolicyWithPublisher(destination string, rules []string, publish func(string, string) error) (returnErr error) {
+	temporary, err := os.CreateTemp(filepath.Dir(destination), ".blindfold.toml.tmp-*")
+	if err != nil {
+		return fmt.Errorf("create temporary policy beside %s: %w", destination, err)
+	}
+	temporaryName := temporary.Name()
+	isOpen := true
+	defer func() {
+		if isOpen {
+			if err := temporary.Close(); err != nil {
+				returnErr = errors.Join(returnErr, fmt.Errorf("close temporary policy %s: %w", temporaryName, err))
+			}
+		}
+		if err := os.Remove(temporaryName); err != nil && !errors.Is(err, os.ErrNotExist) {
+			returnErr = errors.Join(returnErr, fmt.Errorf("remove temporary policy %s: %w", temporaryName, err))
+		}
+	}()
+	if err := temporary.Chmod(0o644); err != nil {
+		return fmt.Errorf("set temporary policy mode: %w", err)
+	}
+	if _, err := fmt.Fprintln(temporary, "version = 1"); err != nil {
+		return fmt.Errorf("write temporary policy: %w", err)
+	}
+	for _, rule := range rules {
+		encoded, err := tomlString(rule)
+		if err != nil {
+			return fmt.Errorf("encode policy path %q: %w", rule, err)
+		}
+		if _, err := fmt.Fprintf(temporary, "\n[[paths]]\npath = %s\naccess = \"deny\"\n", encoded); err != nil {
+			return fmt.Errorf("write temporary policy: %w", err)
+		}
+	}
+	if err := temporary.Sync(); err != nil {
+		return fmt.Errorf("sync temporary policy: %w", err)
+	}
+	closeErr := temporary.Close()
+	isOpen = false
+	if closeErr != nil {
+		return fmt.Errorf("close temporary policy: %w", closeErr)
+	}
+	if err := publish(temporaryName, destination); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("create policy %s: file already exists", destination)
+		}
+		return fmt.Errorf("publish policy %s: %w", destination, err)
+	}
+	return nil
+}
+
+func tomlString(value string) (string, error) {
+	if !utf8.ValidString(value) {
+		return "", fmt.Errorf("filename is not valid UTF-8")
+	}
+	var encoded strings.Builder
+	encoded.WriteByte('"')
+	for _, character := range value {
+		switch character {
+		case '"':
+			encoded.WriteString(`\"`)
+		case '\\':
+			encoded.WriteString(`\\`)
+		case '\b':
+			encoded.WriteString(`\b`)
+		case '\t':
+			encoded.WriteString(`\t`)
+		case '\n':
+			encoded.WriteString(`\n`)
+		case '\f':
+			encoded.WriteString(`\f`)
+		case '\r':
+			encoded.WriteString(`\r`)
+		default:
+			if character < 0x20 || character == 0x7f {
+				const hexadecimal = "0123456789ABCDEF"
+				encoded.WriteString(`\u00`)
+				encoded.WriteByte(hexadecimal[byte(character)>>4])
+				encoded.WriteByte(hexadecimal[byte(character)&0x0f])
+			} else {
+				encoded.WriteRune(character)
+			}
+		}
+	}
+	encoded.WriteByte('"')
+	return encoded.String(), nil
+}
