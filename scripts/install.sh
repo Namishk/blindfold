@@ -90,7 +90,13 @@ readonly INSTALL_PATH="${INSTALL_DIRECTORY}/blind"
 mkdir -p -- "$INSTALL_DIRECTORY"
 temporary_binary="$(mktemp "${INSTALL_DIRECTORY}/.blind.XXXXXXXX")"
 cleanup() {
-    rm -f -- "$temporary_binary"
+    local exit_status="$?"
+
+    if [[ -e "$temporary_binary" ]] && ! rm -f -- "$temporary_binary"; then
+        printf 'blind installer: failed to remove temporary binary at %s\n' "$temporary_binary" >&2
+        return 1
+    fi
+    return "$exit_status"
 }
 trap cleanup EXIT
 
@@ -99,11 +105,37 @@ chmod 0755 "$temporary_binary"
 if ! "$temporary_binary" version >/dev/null; then
     fail "built blind failed version verification"
 fi
-mv -f -- "$temporary_binary" "$INSTALL_PATH"
-trap - EXIT
+
+backup_path=""
+if [[ -e "$INSTALL_PATH" || -L "$INSTALL_PATH" ]]; then
+    backup_path="$(mktemp "${INSTALL_DIRECTORY}/.blind.backup.XXXXXXXX")"
+    if ! rm -f -- "$backup_path"; then
+        fail "failed to prepare backup path at $backup_path"
+    fi
+    if ! mv -- "$INSTALL_PATH" "$backup_path"; then
+        fail "failed to preserve existing blind at $backup_path"
+    fi
+fi
+
+if ! mv -- "$temporary_binary" "$INSTALL_PATH"; then
+    if [[ -n "$backup_path" ]] && ! mv -- "$backup_path" "$INSTALL_PATH"; then
+        fail "failed to publish blind and failed to restore existing blind from $backup_path"
+    fi
+    fail "failed to publish blind at $INSTALL_PATH"
+fi
 
 if ! "$INSTALL_PATH" version; then
+    if ! rm -f -- "$INSTALL_PATH"; then
+        fail "installed blind failed version verification and could not be removed from $INSTALL_PATH"
+    fi
+    if [[ -n "$backup_path" ]] && ! mv -- "$backup_path" "$INSTALL_PATH"; then
+        fail "installed blind failed version verification and existing blind could not be restored from $backup_path"
+    fi
     fail "installed blind failed version verification"
 fi
+if [[ -n "$backup_path" ]] && ! rm -f -- "$backup_path"; then
+    fail "installed blind succeeded but backup could not be removed from $backup_path"
+fi
+trap - EXIT
 printf 'Installed Blindfold at %s\n' "$INSTALL_PATH"
 printf 'Next: %s init\n' "$INSTALL_PATH"

@@ -26,6 +26,13 @@ assert_no_temporary_binary() {
     [[ -z "$temporary_files" ]] || fail "temporary binary remains: $temporary_files"
 }
 
+assert_no_installer_artifacts() {
+    assert_no_temporary_binary
+    local backup_files
+    backup_files="$(compgen -G "${fake_home}/.local/bin/.blind.backup.*" || true)"
+    [[ -z "$backup_files" ]] || fail "backup remains: $backup_files"
+}
+
 make_executable() {
     local path="$1"
     shift
@@ -155,7 +162,7 @@ test_approved_install_uses_one_exact_sudo_call_then_builds() {
     [[ ${#version_calls[@]} -eq 2 ]] || fail "expected candidate and installed version checks"
     [[ "${version_calls[0]}" == "${fake_home}/.local/bin/.blind."*" version" ]] || fail "candidate was not verified first"
     [[ "${version_calls[1]}" == "${fake_home}/.local/bin/blind version" ]] || fail "installed path was not verified after publication"
-    assert_no_temporary_binary
+    assert_no_installer_artifacts
     rm -rf "$fixture"
 }
 
@@ -177,6 +184,23 @@ test_build_failure_preserves_existing_binary_and_cleans_temp() {
     rm -rf "$fixture"
 }
 
+test_cleanup_failure_is_reported_as_failure() {
+    new_fixture
+    for command_name in bwrap fd fzf codex; do add_command "$command_name"; done
+    make_executable "${fake_bin}/go" \
+        'printf partial > "$3"' \
+        'exit 94'
+    /usr/bin/rm -- "${fake_bin}/rm"
+    make_executable "${fake_bin}/rm" \
+        'if [[ "$1" == "-f" && "$3" == */.blind.* ]]; then exit 98; fi' \
+        'exec /usr/bin/rm "$@"'
+
+    run_installer
+    [[ $status -ne 0 ]] || fail "cleanup failure unexpectedly succeeded"
+    assert_contains "$output" "failed to remove temporary binary"
+    /usr/bin/rm -rf -- "$fixture"
+}
+
 test_version_failure_preserves_existing_binary_and_cleans_temp() {
     new_fixture
     for command_name in bwrap fd fzf codex; do add_command "$command_name"; done
@@ -195,7 +219,7 @@ test_version_failure_preserves_existing_binary_and_cleans_temp() {
     rm -rf "$fixture"
 }
 
-test_installed_version_failure_is_reported_after_publication() {
+test_installed_version_failure_without_previous_binary_removes_candidate() {
     new_fixture
     for command_name in bwrap fd fzf codex; do add_command "$command_name"; done
     make_executable "${fake_bin}/go" \
@@ -206,8 +230,86 @@ test_installed_version_failure_is_reported_after_publication() {
     [[ $status -ne 0 ]] || fail "installed verification failure unexpectedly succeeded"
     assert_contains "$output" "installed verification failed"
     assert_contains "$output" "installed blind failed version verification"
-    [[ -x "${fake_home}/.local/bin/blind" ]] || fail "candidate was not atomically published before installed verification"
-    assert_no_temporary_binary
+    [[ ! -e "${fake_home}/.local/bin/blind" ]] || fail "failed installed binary was not removed"
+    assert_no_installer_artifacts
+    rm -rf "$fixture"
+}
+
+test_installed_version_failure_restores_previous_binary() {
+    new_fixture
+    for command_name in bwrap fd fzf codex; do add_command "$command_name"; done
+    mkdir -p "${fake_home}/.local/bin"
+    printf 'previous binary bytes\n' > "${fake_home}/.local/bin/blind"
+    chmod 0711 "${fake_home}/.local/bin/blind"
+    make_executable "${fake_bin}/go" \
+        'printf "%s\n" "$*" >> "$BLINDFOLD_TEST_GO_CALLS"' \
+        'printf "%s\n" "#!/bin/bash" "if [[ \"\$0\" == */blind ]]; then exit 96; fi" "exit 0" > "$3"'
+
+    run_installer
+    [[ $status -ne 0 ]] || fail "installed verification failure unexpectedly succeeded"
+    assert_contains "$output" "installed blind failed version verification"
+    [[ "$(<"${fake_home}/.local/bin/blind")" == "previous binary bytes" ]] || fail "previous binary bytes were not restored"
+    [[ "$(stat -c %a "${fake_home}/.local/bin/blind")" == "711" ]] || fail "previous binary mode was not restored"
+    assert_no_installer_artifacts
+    rm -rf "$fixture"
+}
+
+test_installed_version_failure_restores_dangling_symlink() {
+    new_fixture
+    for command_name in bwrap fd fzf codex; do add_command "$command_name"; done
+    mkdir -p "${fake_home}/.local/bin"
+    local symlink_target="../missing/blind-target"
+    ln -s -- "$symlink_target" "${fake_home}/.local/bin/blind"
+    make_executable "${fake_bin}/go" \
+        'printf "%s\n" "$*" >> "$BLINDFOLD_TEST_GO_CALLS"' \
+        'printf "%s\n" "#!/bin/bash" "if [[ \"\$0\" == */blind ]]; then exit 96; fi" "exit 0" > "$3"'
+
+    run_installer
+    [[ $status -ne 0 ]] || fail "installed verification failure unexpectedly succeeded"
+    assert_contains "$output" "installed blind failed version verification"
+    [[ -L "${fake_home}/.local/bin/blind" ]] || fail "dangling symlink was not restored"
+    [[ "$(readlink "${fake_home}/.local/bin/blind")" == "$symlink_target" ]] || fail "dangling symlink target changed"
+    assert_no_installer_artifacts
+    rm -rf "$fixture"
+}
+
+test_successful_replacement_removes_backup_and_temp() {
+    new_fixture
+    for command_name in bwrap fd fzf codex; do add_command "$command_name"; done
+    mkdir -p "${fake_home}/.local/bin"
+    printf 'previous binary bytes\n' > "${fake_home}/.local/bin/blind"
+    make_executable "${fake_bin}/go" \
+        'printf "%s\n" "$*" >> "$BLINDFOLD_TEST_GO_CALLS"' \
+        'printf "%s\n" "#!/bin/bash" "[[ \"\$1\" == version ]] || exit 92" "echo replacement-binary" > "$3"'
+
+    run_installer
+    [[ $status -eq 0 ]] || fail "replacement install failed: $output"
+    assert_contains "$output" "replacement-binary"
+    [[ "$(<"${fake_home}/.local/bin/blind")" != "previous binary bytes" ]] || fail "successful install retained previous binary"
+    assert_no_installer_artifacts
+    rm -rf "$fixture"
+}
+
+test_publication_move_failure_restores_previous_binary() {
+    new_fixture
+    for command_name in bwrap fd fzf codex; do add_command "$command_name"; done
+    make_executable "${fake_bin}/go" \
+        'printf "%s\n" "$*" >> "$BLINDFOLD_TEST_GO_CALLS"' \
+        'printf "%s\n" "#!/bin/bash" "[[ \"\$1\" == version ]]" > "$3"'
+    mkdir -p "${fake_home}/.local/bin"
+    printf 'previous binary bytes\n' > "${fake_home}/.local/bin/blind"
+    chmod 0741 "${fake_home}/.local/bin/blind"
+    rm -- "${fake_bin}/mv"
+    make_executable "${fake_bin}/mv" \
+        'if [[ "$1" == "--" && "$2" == */.blind.* && "$2" != */.blind.backup.* && "$3" == */blind ]]; then exit 97; fi' \
+        'exec /usr/bin/mv "$@"'
+
+    run_installer
+    [[ $status -ne 0 ]] || fail "publication move failure unexpectedly succeeded"
+    assert_contains "$output" "failed to publish blind"
+    [[ "$(<"${fake_home}/.local/bin/blind")" == "previous binary bytes" ]] || fail "publication failure did not restore previous bytes"
+    [[ "$(stat -c %a "${fake_home}/.local/bin/blind")" == "741" ]] || fail "publication failure did not restore previous mode"
+    assert_no_installer_artifacts
     rm -rf "$fixture"
 }
 
@@ -218,6 +320,11 @@ test_missing_codex_is_never_installed_or_configured
 test_partial_missing_list_and_cancellation_do_not_mutate
 test_approved_install_uses_one_exact_sudo_call_then_builds
 test_build_failure_preserves_existing_binary_and_cleans_temp
+test_cleanup_failure_is_reported_as_failure
 test_version_failure_preserves_existing_binary_and_cleans_temp
-test_installed_version_failure_is_reported_after_publication
+test_installed_version_failure_without_previous_binary_removes_candidate
+test_installed_version_failure_restores_previous_binary
+test_installed_version_failure_restores_dangling_symlink
+test_successful_replacement_removes_backup_and_temp
+test_publication_move_failure_restores_previous_binary
 printf 'installer tests passed\n'

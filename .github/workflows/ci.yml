@@ -21,6 +21,15 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Check shell syntax
+        run: bash -n scripts/install.sh scripts/install_test.sh scripts/demo.sh scripts/demo_test.sh
+
+      - name: Run installer harness
+        run: scripts/install_test.sh
+
+      - name: Run demo harness
+        run: scripts/demo_test.sh
+
       - name: Check formatting
         shell: bash
         run: |
