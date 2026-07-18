@@ -244,17 +244,17 @@ func TestBuildBubblewrapPlanCompilesExactArgumentsAndExplanations(t *testing.T) 
 	wantArgs := []string{
 		"--unshare-all", "--share-net", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
 		"--ro-bind", "/", "/",
-		"--bind", fixture.project, fixture.project,
-		"--bind", fixture.codexHome, fixture.codexHome,
-		"--bind", gitWritable, gitWritable,
-		"--bind", rw, rw,
 		"--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/var/tmp",
-		"--ro-bind", ro, ro,
+		"--bind-fd", "3", fixture.project,
+		"--bind-fd", "4", fixture.codexHome,
+		"--bind-fd", "5", gitWritable,
+		"--bind-fd", "6", rw,
+		"--ro-bind-fd", "7", ro,
 		"--tmpfs", gitDeny, "--chmod", "000", gitDeny, "--remount-ro", gitDeny,
-		"--perms", "000", "--ro-bind-data", "3", denyFileOne,
-		"--perms", "000", "--ro-bind-data", "4", denyFileTwo,
+		"--perms", "000", "--ro-bind-data", "8", denyFileOne,
+		"--perms", "000", "--ro-bind-data", "9", denyFileTwo,
 		"--tmpfs", denyDirectory, "--chmod", "000", denyDirectory, "--remount-ro", denyDirectory,
-		"--ro-bind", fixture.policyPath, fixture.policyPath,
+		"--ro-bind-fd", "10", fixture.policyPath,
 		"--chdir", fixture.project, "--", "/usr/bin/codex", "--dangerously-bypass-approvals-and-sandbox",
 		"exec", "printf '%s'", "--", "$HOME",
 	}
@@ -263,14 +263,14 @@ func TestBuildBubblewrapPlanCompilesExactArgumentsAndExplanations(t *testing.T) 
 	}
 	wantMounts := []MountExplanation{
 		{Operation: MountBaseHostReadOnly, SourcePath: "/", TargetPath: "/"},
-		{Operation: MountProjectReadWrite, SourcePath: fixture.project, TargetPath: fixture.project},
-		{Operation: MountCodexStateReadWrite, SourcePath: fixture.codexHome, TargetPath: fixture.codexHome},
-		{Operation: MountGitExternalReadWrite, SourcePath: gitWritable, TargetPath: gitWritable},
-		{Operation: MountUserReadWrite, SourcePath: rw, TargetPath: rw, RuleOrigin: policy.RuleOriginExplicit, Reason: "build output"},
 		{Operation: MountPrivateProc, TargetPath: "/proc"},
 		{Operation: MountPrivateDev, TargetPath: "/dev"},
 		{Operation: MountPrivateTmp, TargetPath: "/tmp"},
 		{Operation: MountPrivateTmp, TargetPath: "/var/tmp"},
+		{Operation: MountProjectReadWrite, SourcePath: fixture.project, TargetPath: fixture.project},
+		{Operation: MountCodexStateReadWrite, SourcePath: fixture.codexHome, TargetPath: fixture.codexHome},
+		{Operation: MountGitExternalReadWrite, SourcePath: gitWritable, TargetPath: gitWritable},
+		{Operation: MountUserReadWrite, SourcePath: rw, TargetPath: rw, RuleOrigin: policy.RuleOriginExplicit, Reason: "build output"},
 		{Operation: MountUserReadOnly, SourcePath: ro, TargetPath: ro, RuleOrigin: policy.RuleOriginExplicit, Reason: "reference"},
 		{Operation: MountGitExternalDenyDirectory, TargetPath: gitDeny},
 		{Operation: MountDenyFile, TargetPath: denyFileOne, RuleOrigin: policy.RuleOriginExplicit, Reason: "secret one"},
@@ -281,7 +281,7 @@ func TestBuildBubblewrapPlanCompilesExactArgumentsAndExplanations(t *testing.T) 
 	if !reflect.DeepEqual(plan.Mounts, wantMounts) {
 		t.Fatalf("mounts mismatch\n got: %#v\nwant: %#v", plan.Mounts, wantMounts)
 	}
-	if plan.Executable != "/usr/bin/bwrap" || len(plan.ExtraFiles) != 2 {
+	if plan.Executable != "/usr/bin/bwrap" || len(plan.ExtraFiles) != 8 {
 		t.Fatalf("compiled plan = %#v", plan)
 	}
 	for _, file := range plan.ExtraFiles {
@@ -303,23 +303,49 @@ func TestBuildBubblewrapPlanClosesDescriptorsAndReturnsZeroPlanOnFailure(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	var opened *os.File
+	var opened []*os.File
 	calls := 0
 	opener := func(path string, flag int, mode os.FileMode) (*os.File, error) {
 		calls++
-		if calls == 2 {
+		if calls == 4 {
 			return nil, errors.New("injected open failure")
 		}
 		file, err := os.OpenFile(path, flag, mode)
-		opened = file
+		if err == nil {
+			opened = append(opened, file)
+		}
 		return file, err
 	}
 	plan, err := buildBubblewrapPlan(logical, "/usr/bin/codex", fixture.project, nil, nil, opener)
 	if err == nil || !reflect.DeepEqual(plan, Plan{}) {
 		t.Fatalf("plan = %#v, error = %v", plan, err)
 	}
-	if _, statErr := opened.Stat(); !errors.Is(statErr, os.ErrClosed) {
-		t.Fatalf("opened descriptor Stat error = %v, want closed", statErr)
+	if len(opened) != 3 {
+		t.Fatalf("opened descriptors = %d, want 3 before injected later failure", len(opened))
+	}
+	for index, file := range opened {
+		if _, statErr := file.Stat(); !errors.Is(statErr, os.ErrClosed) {
+			t.Fatalf("opened descriptor %d Stat error = %v, want closed", index, statErr)
+		}
+	}
+}
+
+func TestPrivateTempMountDetectionUsesPathBoundaries(t *testing.T) {
+	tests := []struct {
+		path string
+		want bool
+	}{
+		{path: "/tmp", want: true},
+		{path: "/tmp/project", want: true},
+		{path: "/var/tmp/state", want: true},
+		{path: "/tmp-project", want: false},
+		{path: "/var/tmp-data", want: false},
+		{path: "/home/test", want: false},
+	}
+	for _, test := range tests {
+		if got := isUnderPrivateTemp(test.path); got != test.want {
+			t.Errorf("isUnderPrivateTemp(%q) = %t, want %t", test.path, got, test.want)
+		}
 	}
 }
 

@@ -194,6 +194,101 @@ func TestBubblewrapHostSeesAllowedProjectModificationImmediately(t *testing.T) {
 	assertFile(t, path, "new", 0600)
 }
 
+func TestBubblewrapPrivateTmpProjectKeepsHostLiveMountAndDenials(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Bubblewrap integration test")
+	}
+	root, err := os.MkdirTemp("/tmp", "blindfold-private-tmp-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := os.RemoveAll(root); err != nil {
+			t.Errorf("remove private-tmp fixture: %v", err)
+		}
+	}()
+	project := filepath.Join(root, "project")
+	codexHome := filepath.Join(root, "codex-home")
+	for _, path := range []string{project, codexHome} {
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	policyPath := filepath.Join(project, ".blindfold.toml")
+	allowedPath := filepath.Join(project, "allowed")
+	secretPath := filepath.Join(project, "secret")
+	writeFake(t, policyPath, "version = 1\n", 0600)
+	writeFake(t, allowedPath, "before\n", 0600)
+	writeFake(t, secretPath, fakeSecret, 0600)
+	helper := filepath.Join(project, "fake-codex")
+	build := exec.Command("go", "build", "-o", helper, "../testhelper/codex")
+	build.Env = append(os.Environ(), "GOCACHE=/tmp/codex-go-build")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build private-tmp fake Codex: %v: %s", err, output)
+	}
+	bwrap := requireBubblewrap(t)
+	control := runCommand(t, helper, []string{"--dangerously-bypass-approvals-and-sandbox", "/usr/bin/cat", secretPath}, nil)
+	if control.exit != 0 || control.stdout != fakeSecret {
+		t.Fatalf("private-tmp red control = %#v", control)
+	}
+	resolved, err := policy.ResolvePath(policy.PathRule{Path: secretPath, Access: policy.AccessDeny}, project, root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	effective, err := policy.Validate([]policy.ResolvedPathRule{resolved}, project, policyPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logical, err := BuildPlan(bwrap, project, codexHome, effective)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := BuildBubblewrapPlan(logical, helper, project, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := runBubblewrap(t, plan, "/bin/sh", "-c", "test ! -e /proc/self/fd/3; test ! -e /proc/self/fd/4; test ! -e /proc/self/fd/5; test ! -e /proc/self/fd/6; printf 'after\\n' >\"$1\"; ! /usr/bin/cat \"$2\"; ! /bin/sh -c 'printf hacked >\"$1\"' sh \"$2\"", "sh", allowedPath, secretPath)
+	if result.exit != 0 || strings.Contains(result.stdout+result.stderr, strings.TrimSpace(fakeSecret)) {
+		t.Fatalf("private-tmp sandbox result = %#v", result)
+	}
+	assertFile(t, allowedPath, "after\n", 0600)
+	assertFile(t, secretPath, fakeSecret, 0600)
+	testExecutable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	testExecutable, err = filepath.EvalSymlinks(testExecutable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, testExecutable, "-test.run=^TestProductionRunnerHelper$", "-test.count=1")
+	command.Env = []string{
+		"PATH=/usr/bin:/bin",
+		"HOME=" + root,
+		"TMPDIR=" + root,
+		"BLINDFOLD_PRODUCTION_RUNNER_HELPER=1",
+		"BLINDFOLD_TEST_PROJECT=" + project,
+		"BLINDFOLD_TEST_CODEX_HOME=" + codexHome,
+		"BLINDFOLD_TEST_POLICY=" + policyPath,
+		"BLINDFOLD_TEST_SECRET=" + secretPath,
+		"BLINDFOLD_TEST_CODEX=" + helper,
+		"BLINDFOLD_TEST_BWRAP=" + bwrap,
+	}
+	var runnerStdout, runnerStderr bytes.Buffer
+	command.Stdout, command.Stderr = &runnerStdout, &runnerStderr
+	err = command.Run()
+	if ctx.Err() != nil {
+		t.Fatalf("private-tmp production runner timed out: %v", ctx.Err())
+	}
+	exitError, isExitError := err.(*exec.ExitError)
+	if err == nil || !isExitError || exitError.ExitCode() == 0 || strings.Contains(runnerStdout.String()+runnerStderr.String(), strings.TrimSpace(fakeSecret)) {
+		t.Fatalf("private-tmp production runner error = %v, stdout = %q, stderr = %q", err, runnerStdout.String(), runnerStderr.String())
+	}
+	assertFile(t, secretPath, fakeSecret, 0600)
+}
+
 func TestBubblewrapDeniedFileReadsFail(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Bubblewrap integration test")

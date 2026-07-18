@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
+	"syscall"
 
 	"blindfold/internal/policy"
 )
@@ -41,6 +43,8 @@ type MountExplanation struct {
 
 type denyFileOpener func(string, int, os.FileMode) (*os.File, error)
 
+const linuxOPath = 0x200000
+
 // BuildBubblewrapPlan compiles a validated logical plan into an argv and file
 // descriptor set suitable for exec.Cmd.
 func BuildBubblewrapPlan(logical Plan, codexExecutable, workingDirectory string, codexArgs []string, gitTargets []GitTarget) (Plan, error) {
@@ -62,33 +66,76 @@ func buildBubblewrapPlan(logical Plan, codexExecutable, workingDirectory string,
 		args = append(args, mountArgs...)
 		compiled.Mounts = append(compiled.Mounts, mount)
 	}
+	cleanup := func(cause error) (Plan, error) {
+		errs := []error{cause}
+		for _, file := range compiled.ExtraFiles {
+			if closeErr := file.Close(); closeErr != nil {
+				errs = append(errs, fmt.Errorf("close plan descriptor: %w", closeErr))
+			}
+		}
+		return Plan{}, errors.Join(errs...)
+	}
+	type deferredBind struct {
+		mount    MountExplanation
+		readOnly bool
+		childFD  string
+	}
+	var deferredWritable []deferredBind
+	appendBind := func(mount MountExplanation, readOnly bool, deferIfPrivate bool) error {
+		flag := "--bind"
+		if readOnly {
+			flag = "--ro-bind"
+		}
+		if !deferIfPrivate || !isUnderPrivateTemp(mount.SourcePath) {
+			appendMount(mount, flag, mount.SourcePath, mount.TargetPath)
+			return nil
+		}
+		if mount.SourcePath == "/tmp" || mount.SourcePath == "/var/tmp" {
+			return fmt.Errorf("pin host mount source %s: private temp root cannot be replaced", mount.SourcePath)
+		}
+		file, openErr := open(mount.SourcePath, linuxOPath|syscall.O_CLOEXEC, 0)
+		if openErr != nil {
+			return fmt.Errorf("pin host mount source %s: %w", mount.SourcePath, openErr)
+		}
+		compiled.ExtraFiles = append(compiled.ExtraFiles, file)
+		deferredWritable = append(deferredWritable, deferredBind{mount: mount, readOnly: readOnly, childFD: strconv.Itoa(len(compiled.ExtraFiles) + 2)})
+		return nil
+	}
+	emitDeferredBind := func(bind deferredBind) {
+		flag := "--bind-fd"
+		if bind.readOnly {
+			flag = "--ro-bind-fd"
+		}
+		appendMount(bind.mount, flag, bind.childFD, bind.mount.TargetPath)
+	}
 	appendMount(logical.Mounts[0], "--ro-bind", "/", "/")
-	appendMount(logical.Mounts[1], "--bind", logical.Mounts[1].TargetPath, logical.Mounts[1].TargetPath)
-	appendMount(logical.Mounts[2], "--bind", logical.Mounts[2].TargetPath, logical.Mounts[2].TargetPath)
+	if err := appendBind(logical.Mounts[1], false, true); err != nil {
+		return cleanup(err)
+	}
+	if err := appendBind(logical.Mounts[2], false, true); err != nil {
+		return cleanup(err)
+	}
 	for _, target := range writableGit {
-		appendMount(MountExplanation{Operation: MountGitExternalReadWrite, SourcePath: target.Path, TargetPath: target.Path}, "--bind", target.Path, target.Path)
+		if err := appendBind(MountExplanation{Operation: MountGitExternalReadWrite, SourcePath: target.Path, TargetPath: target.Path}, false, true); err != nil {
+			return cleanup(err)
+		}
 	}
 	index := 3
 	for index < len(logical.Mounts) && logical.Mounts[index].Operation == MountUserReadWrite {
 		mount := logical.Mounts[index]
-		appendMount(mount, "--bind", mount.TargetPath, mount.TargetPath)
+		if err := appendBind(mount, false, true); err != nil {
+			return cleanup(err)
+		}
 		index++
 	}
 	appendMount(MountExplanation{Operation: MountPrivateProc, TargetPath: "/proc"}, "--proc", "/proc")
 	appendMount(MountExplanation{Operation: MountPrivateDev, TargetPath: "/dev"}, "--dev", "/dev")
 	appendMount(MountExplanation{Operation: MountPrivateTmp, TargetPath: "/tmp"}, "--tmpfs", "/tmp")
 	appendMount(MountExplanation{Operation: MountPrivateTmp, TargetPath: "/var/tmp"}, "--tmpfs", "/var/tmp")
-	remaining := logical.Mounts[index : len(logical.Mounts)-1]
-
-	cleanup := func(cause error) (Plan, error) {
-		errs := []error{cause}
-		for _, file := range compiled.ExtraFiles {
-			if closeErr := file.Close(); closeErr != nil {
-				errs = append(errs, fmt.Errorf("close deny descriptor: %w", closeErr))
-			}
-		}
-		return Plan{}, errors.Join(errs...)
+	for _, bind := range deferredWritable {
+		emitDeferredBind(bind)
 	}
+	remaining := logical.Mounts[index : len(logical.Mounts)-1]
 	appendDeny := func(mount MountExplanation, isDirectory bool) error {
 		if isDirectory {
 			appendMount(mount, "--tmpfs", mount.TargetPath, "--chmod", "000", mount.TargetPath, "--remount-ro", mount.TargetPath)
@@ -115,7 +162,13 @@ func buildBubblewrapPlan(logical Plan, codexExecutable, workingDirectory string,
 	}
 	for _, mount := range remaining {
 		if mount.Operation == MountUserReadOnly {
-			appendMount(mount, "--ro-bind", mount.TargetPath, mount.TargetPath)
+			deferredBeforeMount := len(deferredWritable)
+			if err := appendBind(mount, true, true); err != nil {
+				return cleanup(err)
+			}
+			if len(deferredWritable) > deferredBeforeMount {
+				emitDeferredBind(deferredWritable[len(deferredWritable)-1])
+			}
 		}
 	}
 	for _, target := range deniedGit {
@@ -143,11 +196,27 @@ func buildBubblewrapPlan(logical Plan, codexExecutable, workingDirectory string,
 		}
 	}
 	policyMount := logical.Mounts[len(logical.Mounts)-1]
-	appendMount(policyMount, "--ro-bind", policyMount.TargetPath, policyMount.TargetPath)
+	deferredBeforePolicy := len(deferredWritable)
+	if err := appendBind(policyMount, true, true); err != nil {
+		return cleanup(err)
+	}
+	if len(deferredWritable) > deferredBeforePolicy {
+		emitDeferredBind(deferredWritable[len(deferredWritable)-1])
+	}
 	args = append(args, "--chdir", workingDirectory, "--", codexExecutable, "--dangerously-bypass-approvals-and-sandbox")
 	args = append(args, codexArgs...)
 	compiled.Args = args
 	return compiled, nil
+}
+
+func isUnderPrivateTemp(path string) bool {
+	for _, root := range []string{"/tmp", "/var/tmp"} {
+		relative, err := filepath.Rel(root, path)
+		if err == nil && !filepath.IsAbs(relative) && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 type checkedGitTarget struct {
