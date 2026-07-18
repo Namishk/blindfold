@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -209,6 +210,58 @@ func TestInitRejectsNonImmediateOrMalformedSelections(t *testing.T) {
 	}
 }
 
+func TestInitNormalizesAbsoluteImmediateChildSelection(t *testing.T) {
+	root := t.TempDir()
+	selected := filepath.Join(root, "secret file")
+	entries, err := parseRecords(append([]byte(selected), 0), root)
+	if err != nil || !reflect.DeepEqual(entries, []string{"secret file"}) {
+		t.Fatalf("entries = %#v, error = %v", entries, err)
+	}
+}
+
+func TestInitRejectsAbsoluteSelectionOutsidePickerBoundary(t *testing.T) {
+	root := t.TempDir()
+	for _, test := range []struct {
+		name string
+		path string
+	}{
+		{name: "outside", path: filepath.Join(filepath.Dir(root), "outside")},
+		{name: "root", path: root},
+		{name: "nested descendant", path: filepath.Join(root, "directory", "secret")},
+		{name: "unclean dot", path: filepath.Join(root, ".", "secret") + string(filepath.Separator) + ".." + string(filepath.Separator) + "secret"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			entries, err := parseRecords(append([]byte(test.path), 0), root)
+			if err == nil || entries != nil {
+				t.Fatalf("entries = %#v, error = %v, want rejection", entries, err)
+			}
+		})
+	}
+}
+
+func TestInitRealFdOutputNormalizesToImmediateChildren(t *testing.T) {
+	fd, err := exec.LookPath("fd")
+	if err != nil {
+		t.Skip("fd is not installed")
+	}
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "fake-secret.txt"), []byte("fake"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--hidden", "--no-ignore", "--max-depth", "1", "--exclude", ".git", "--print0", ".", root}
+	output, err := (osProcess{}).Run(fd, args, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := parseRecords(output, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(entries, []string{"fake-secret.txt"}) {
+		t.Fatalf("entries = %#v, want fake-secret.txt", entries)
+	}
+}
+
 func TestInitMissingDependencyAndSubprocessFailureCreateNoPolicy(t *testing.T) {
 	for _, test := range []struct {
 		name string
@@ -286,16 +339,17 @@ func TestInitReportsGitIgnoredEntriesAsHintsOnly(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "ignored"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	absoluteIgnored := filepath.Join(root, "ignored") + "\x00"
 	fake := &fakeProcess{
 		paths:   map[string]string{"fd": "/fd", "fzf": "/fzf", "git": "/git"},
-		outputs: [][]byte{[]byte("ignored\x00"), []byte("ignored\x00"), []byte("ignored\x00")},
+		outputs: [][]byte{[]byte(absoluteIgnored), []byte(absoluteIgnored), []byte(absoluteIgnored)},
 		errors:  make([]error, 3),
 	}
 	var warnings bytes.Buffer
 	if err := run(root, strings.NewReader("no\n"), &bytes.Buffer{}, &warnings, fake); err != nil {
 		t.Fatal(err)
 	}
-	wantCall := processCall{name: "/git", args: []string{"-C", root, "check-ignore", "--stdin", "-z"}, input: []byte("ignored\x00")}
+	wantCall := processCall{name: "/git", args: []string{"-C", root, "check-ignore", "--stdin", "-z"}, input: []byte(absoluteIgnored)}
 	if !reflect.DeepEqual(fake.calls[1], wantCall) {
 		t.Fatalf("Git call = %#v, want %#v", fake.calls[1], wantCall)
 	}

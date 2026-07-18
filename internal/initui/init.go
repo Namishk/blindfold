@@ -201,13 +201,32 @@ func parseRecords(data []byte, root string) ([]string, error) {
 	parts := bytes.Split(data[:len(data)-1], []byte{0})
 	entries := make([]string, 0, len(parts))
 	for _, part := range parts {
-		entry := strings.TrimPrefix(string(part), "./")
-		if entry == "" || entry == "." || entry == ".." || filepath.IsAbs(entry) || filepath.Clean(entry) != entry || strings.ContainsAny(entry, `/\\`) {
+		entry, err := normalizePickerRecord(string(part), root)
+		if err != nil {
 			return nil, fmt.Errorf("select paths in %s: invalid entry %q", root, part)
 		}
 		entries = append(entries, filepath.ToSlash(entry))
 	}
 	return entries, nil
+}
+
+func normalizePickerRecord(record, root string) (string, error) {
+	if filepath.IsAbs(record) {
+		if filepath.Clean(record) != record || filepath.Dir(record) != root {
+			return "", fmt.Errorf("absolute path is not a clean immediate child")
+		}
+		entry := filepath.Base(record)
+		if entry == "." || entry == string(filepath.Separator) {
+			return "", fmt.Errorf("absolute path names the picker root")
+		}
+		return entry, nil
+	}
+
+	entry := strings.TrimPrefix(record, "./")
+	if entry == "" || entry == "." || entry == ".." || filepath.Clean(entry) != entry || strings.ContainsAny(entry, `/\\`) {
+		return "", fmt.Errorf("relative path is not a clean immediate child")
+	}
+	return entry, nil
 }
 
 func immediateChild(root, entry string) (string, error) {
