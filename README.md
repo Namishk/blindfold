@@ -1,14 +1,14 @@
 # Blindfold
 
-Blindfold launches Codex inside a Bubblewrap mount namespace on Linux.
+Blindfold launches coding agents inside a Bubblewrap mount namespace on Linux.
 The project remains live and writable, while exact paths selected by the user
 are replaced inside the sandbox with inaccessible mount points. The same view
-is inherited by shells, interpreters, test runners, local Codex subagents, and
+is inherited by shells, interpreters, test runners, local subagents, and
 other child processes.
 
 ## Filesystem guarantee
 
-While `blind codex` is running, a process inside that sandbox cannot read or
+While an agent launched by Blindfold is running, a process inside that sandbox cannot read or
 modify the host object reachable through a configured `deny` path. For a file,
 its name and metadata may remain visible, but opening it for data access,
 reading, writing, truncating, renaming, or replacing it must fail. A denied
@@ -18,12 +18,13 @@ This is a filesystem guarantee for the configured path, not a claim that the
 filename disappears or that information already copied elsewhere is retracted.
 Blindfold fails closed: an invalid policy, unresolved required path, missing
 prerequisite, or Bubblewrap setup failure stops startup instead of launching an
-unsandboxed or partially protected Codex.
+unsandboxed or partially protected agent.
 
 ## Install on Linux
 
-Blindfold requires Go, Codex already installed and configured by you, and the
-commands `bwrap`, `fd` or `fdfind`, and `fzf`. Bubblewrap 0.11.0 or newer is
+Blindfold requires Go, at least one supported agent already installed and
+configured by you, and the commands `bwrap`, `fd` or `fdfind`, and `fzf`.
+Bubblewrap 0.11.0 or newer is
 required. From this repository:
 
 ```sh
@@ -39,8 +40,8 @@ command and asks before running it. Other Linux distributions work when the
 required commands are already installed; otherwise the installer reports the
 packages for you to install manually.
 
-The installer never installs or configures Codex. It builds Blindfold, installs
-it as `~/.local/bin/blind`, and verifies `blind version`. Distribution package
+The installer never installs or configures coding agents. It builds Blindfold,
+installs it as `~/.local/bin/blind`, and verifies `blind version`. Distribution package
 versions vary: for example, older stable releases may ship Bubblewrap older than
 0.11.0 and therefore require a newer trusted package source or a distribution
 upgrade.
@@ -76,18 +77,36 @@ Inspect before launching:
 
 ```sh
 blind explain
+blind explain claude
 blind dry-run
 blind dry-run codex exec "run the focused tests"
+blind dry-run opencode run "run the focused tests"
 blind codex
 blind codex "inspect the current change"
 blind codex exec "run the focused tests"
+blind claude "inspect the current change"
+blind opencode run "inspect the current change"
 ```
 
-`blind explain` reports resolved rules, implicit host-control restrictions,
+Supported agent commands are `codex`, `claude`, and `opencode`. Codex remains
+the default for `blind explain` and `blind dry-run` when no agent name is given.
+Each adapter preserves user arguments, validates agent-specific directory
+options against the project boundary, and adds only the permission-bypass flag
+required by that agent. OpenCode needs no injected bypass flag because its tools
+are enabled by default.
+
+The selected agent's state directory is writable so authentication, sessions,
+and settings continue to work: `CODEX_HOME` or `~/.codex` for Codex,
+`CLAUDE_CONFIG_DIR` or `~/.claude` for Claude Code, and
+`$XDG_DATA_HOME/opencode` or `~/.local/share/opencode` for OpenCode. The rest of
+the host remains in the base read-only view unless the policy grants write
+access.
+
+`blind explain [agent]` reports resolved rules, implicit host-control restrictions,
 effective mounts, Git behavior, retained networking, and applicable
 limitations. `blind dry-run` compiles the same plan without mounting or
-starting Codex; its mount entries show that denial comes from inaccessible
-mounts, not a blacklist of commands. Codex arguments are forwarded as an
+starting the agent; its mount entries show that denial comes from inaccessible
+mounts, not a blacklist of commands. Agent arguments are forwarded as an
 argument vector, not interpolated by a shell.
 
 The default host filesystem view is read-only. The project and explicit
@@ -163,10 +182,10 @@ printf 'edited inside Blindfold\n' > public.txt
 ```
 
 From a trusted host terminal, `cat blindfold-demo/public.txt` must immediately
-show that edit. Networking remains available to Codex because the host network
+show that edit. Networking remains available to the agent because the host network
 namespace is retained; do not describe it as filtered or isolated.
 
-After exiting Codex, clean up from the parent directory:
+After exiting the agent, clean up from the parent directory:
 
 ```sh
 cd ..
@@ -187,11 +206,11 @@ protection against:
 - deliberate mount-namespace, kernel, ptrace, keyring, networking, or
   persistence attacks beyond the tested filesystem boundary;
 - values already copied into environment variables, terminal output, generated
-  files, remote services, Git commits, or Codex chat;
-- Codex config, authentication, logs, sessions, skills, package cache, or other
-  `CODEX_HOME` content, unless an explicitly denied child still permits Codex
+  files, remote services, Git commits, or agent chat;
+- the selected agent's writable config, authentication, logs, sessions, skills,
+  or package cache, unless an explicitly denied child still permits the agent
   to start;
-- remote MCP servers, remote Codex app servers, or network services that already
+- remote MCP servers, remote agent services, or network services that already
   have host filesystem access;
 - an alternate hard-link name not covered by a deny rule, or confidentiality of
   filenames and metadata;
@@ -211,8 +230,9 @@ expand the guarantee beyond the documented filesystem boundary.
   `$HOME/.local/bin/blind` directly.
 - `bwrap`, `fd`/`fdfind`, or `fzf` is missing: rerun `scripts/install.sh` and
   review its displayed package-manager command.
-- `codex` or `go` is missing: install it yourself, configure Codex, and rerun the
-  installer. Blindfold deliberately does neither.
+- no supported agent or `go` is found: install Go and at least one of Codex,
+  Claude Code, or OpenCode yourself, configure the agent, and rerun the
+  installer. Blindfold deliberately installs none of them.
 - Bubblewrap reports that namespaces are unavailable: enable unprivileged user
   namespaces according to your distribution's security policy. Blindfold has
   no unsandboxed fallback.
@@ -232,8 +252,8 @@ expand the guarantee beyond the documented filesystem boundary.
 
 Before a release or Build Week claim, build with the repository's declared Go
 version; run unit tests, the mandatory Bubblewrap security suite, and `go vet`;
-exercise `blind init` cancellation and selection; and run interactive
-`blind codex` checks for terminal I/O, resize, interruption, and exit. Repeat
+exercise `blind init` cancellation and selection; and run each supported agent
+interactively to check terminal I/O, resize, interruption, and exit. Repeat
 the fake denied reads with `cat`, Python, and generated Go, confirm a live
 allowed edit, compare `blind explain` and `blind dry-run` with the policy, and
 confirm terminating the parent terminal ends the sandboxed process tree. Repeat
