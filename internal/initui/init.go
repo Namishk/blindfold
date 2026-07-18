@@ -120,15 +120,33 @@ func run(project string, input io.Reader, output, warnings io.Writer, process Pr
 		}
 	}
 
-	selected, err := pick(process, fd, fzf, root, warnings)
+	var selected []string
+	usedTreeBrowser := false
+	if inputFile, ok := input.(*os.File); ok && isTerminal(inputFile) {
+		usedTreeBrowser = true
+		selected, err = browseProjectTree(reader, inputFile, output, root)
+	} else {
+		selected, err = pick(process, fd, fzf, root, warnings)
+	}
 	if err != nil {
 		return err
 	}
-	if len(selected) == 0 {
+	if len(selected) == 0 && len(rules) == 0 {
 		return ErrCancelled
 	}
 
 	for _, entry := range selected {
+		if usedTreeBrowser {
+			absolute, err := selectedProjectPath(root, entry)
+			if err != nil {
+				return err
+			}
+			if _, err := os.Lstat(absolute); err != nil {
+				return fmt.Errorf("inspect selected path %s: %w", absolute, err)
+			}
+			rules = append(rules, entry)
+			continue
+		}
 		absolute, joinErr := immediateChild(root, entry)
 		if joinErr != nil {
 			return joinErr
@@ -178,6 +196,18 @@ func run(project string, input io.Reader, output, warnings io.Writer, process Pr
 	}
 	rules = uniqueSorted(rules)
 	return createPolicy(destination, rules)
+}
+
+func selectedProjectPath(root, entry string) (string, error) {
+	if entry == "" || filepath.IsAbs(entry) || filepath.Clean(entry) != entry || entry == ".." || strings.HasPrefix(entry, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("validate selected path %q: outside project %s or malformed", entry, root)
+	}
+	absolute := filepath.Join(root, filepath.FromSlash(entry))
+	relative, err := filepath.Rel(root, absolute)
+	if err != nil || filepath.ToSlash(relative) != filepath.ToSlash(entry) {
+		return "", fmt.Errorf("validate selected path %q under %s", entry, root)
+	}
+	return absolute, nil
 }
 
 func readYesNoDecision(reader *bufio.Reader, subject string) (bool, error) {
