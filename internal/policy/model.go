@@ -53,6 +53,14 @@ type EffectiveRule struct {
 }
 
 type EffectivePolicy struct {
-	Rules    []EffectiveRule
-	Warnings []string
+	rules    []EffectiveRule
+	warnings []string
+}
+
+func (p EffectivePolicy) Rules() []EffectiveRule {
+	return append([]EffectiveRule(nil), p.rules...)
+}
+
+func (p EffectivePolicy) Warnings() []string {
+	return append([]string(nil), p.warnings...)
 }

@@ -63,7 +63,7 @@ func TestValidateRequiredAndOptionalMissingPaths(t *testing.T) {
 		t.Fatalf("validate optional path: %v", err)
 	}
 	wantWarning := "optional path " + missing + " is missing; it is not protected and a path created later will remain unprotected until Blindfold restarts"
-	if !reflect.DeepEqual(policy.Warnings, []string{wantWarning}) || len(policy.Rules) != 1 || policy.Rules[0].RuleOrigin != RuleOriginPolicy {
+	if !reflect.DeepEqual(policy.warnings, []string{wantWarning}) || len(policy.rules) != 1 || policy.rules[0].RuleOrigin != RuleOriginPolicy {
 		t.Fatalf("effective policy = %#v, want forced policy and warning %q", policy, wantWarning)
 	}
 }
@@ -101,7 +101,7 @@ func TestValidateExplicitOverlapRules(t *testing.T) {
 				return
 			}
 			policy, err := Validate(rules, fixture.root, fixture.policyPath, nil)
-			if err != nil || len(policy.Rules) != 3 {
+			if err != nil || len(policy.rules) != 3 {
 				t.Fatalf("Validate() = %#v, %v; want three rules", policy, err)
 			}
 		})
@@ -121,7 +121,7 @@ func TestValidateProjectRootAndReservedTargets(t *testing.T) {
 		assertValidateError(t, []ResolvedPathRule{resolved(fixture.root, access)}, fixture, nil, "project root cannot be")
 	}
 	policy, err := Validate([]ResolvedPathRule{resolved(fixture.root, AccessReadWrite)}, fixture.root, fixture.policyPath, nil)
-	if err != nil || len(policy.Rules) != 2 {
+	if err != nil || len(policy.rules) != 2 {
 		t.Fatalf("read-write project root = %#v, %v", policy, err)
 	}
 	for _, target := range []string{"/", "/proc", "/dev"} {
@@ -134,12 +134,12 @@ func TestValidateProjectRootAndReservedTargets(t *testing.T) {
 func TestValidateActivePolicyIsForcedReadOnly(t *testing.T) {
 	fixture := newValidateFixture(t)
 	policy, err := Validate(nil, fixture.root, fixture.policyPath, nil)
-	if err != nil || !reflect.DeepEqual(policy.Rules, []EffectiveRule{{Rule: PathRule{Path: fixture.policyPath, Access: AccessReadOnly}, AbsolutePath: fixture.policyPath, CanonicalPath: fixture.policyPath, TargetKind: TargetKindFile, RuleOrigin: RuleOriginPolicy}}) {
+	if err != nil || !reflect.DeepEqual(policy.rules, []EffectiveRule{{Rule: PathRule{Path: fixture.policyPath, Access: AccessReadOnly}, AbsolutePath: fixture.policyPath, CanonicalPath: fixture.policyPath, TargetKind: TargetKindFile, RuleOrigin: RuleOriginPolicy}}) {
 		t.Fatalf("forced policy = %#v, %v", policy, err)
 	}
 
 	readOnly, err := Validate([]ResolvedPathRule{resolved(fixture.policyPath, AccessReadOnly)}, fixture.root, fixture.policyPath, nil)
-	if err != nil || len(readOnly.Rules) != 1 || readOnly.Rules[0].RuleOrigin != RuleOriginCoalesced {
+	if err != nil || len(readOnly.rules) != 1 || readOnly.rules[0].RuleOrigin != RuleOriginCoalesced {
 		t.Fatalf("coalesced policy = %#v, %v", readOnly, err)
 	}
 	for _, access := range []Access{AccessDeny, AccessReadWrite} {
@@ -154,7 +154,7 @@ func TestValidateImplicitDenyInteractions(t *testing.T) {
 	child := fixture.file(t, "control/socket")
 
 	policy, err := Validate([]ResolvedPathRule{resolved(implicit, AccessDeny)}, fixture.root, fixture.policyPath, []string{implicit})
-	if err != nil || len(policy.Rules) != 2 || policy.Rules[1].RuleOrigin != RuleOriginCoalesced {
+	if err != nil || len(policy.rules) != 2 || policy.rules[1].RuleOrigin != RuleOriginCoalesced {
 		t.Fatalf("coalesced implicit rule = %#v, %v", policy, err)
 	}
 	for _, access := range []Access{AccessReadOnly, AccessReadWrite} {
@@ -164,7 +164,7 @@ func TestValidateImplicitDenyInteractions(t *testing.T) {
 
 	absent := filepath.Join(fixture.root, "absent-control")
 	policy, err = Validate(nil, fixture.root, fixture.policyPath, []string{absent})
-	if err != nil || len(policy.Rules) != 1 {
+	if err != nil || len(policy.rules) != 1 {
 		t.Fatalf("absent implicit target = %#v, %v; want omission", policy, err)
 	}
 }
@@ -177,7 +177,7 @@ func TestValidateClassifiesSupportedTargetsAndRejectsIPC(t *testing.T) {
 	if err != nil {
 		t.Fatalf("validate supported targets: %v", err)
 	}
-	kinds := map[string]TargetKind{policy.Rules[1].CanonicalPath: policy.Rules[1].TargetKind, policy.Rules[2].CanonicalPath: policy.Rules[2].TargetKind}
+	kinds := map[string]TargetKind{policy.rules[1].CanonicalPath: policy.rules[1].TargetKind, policy.rules[2].CanonicalPath: policy.rules[2].TargetKind}
 	if kinds[regular] != TargetKindFile || kinds[directory] != TargetKindDirectory {
 		t.Fatalf("target kinds = %#v", kinds)
 	}
@@ -205,7 +205,7 @@ func TestValidateClassifiesSupportedTargetsAndRejectsIPC(t *testing.T) {
 			assertValidateError(t, []ResolvedPathRule{resolved(target, access)}, fixture, nil, "requires a regular file or directory")
 		}
 		policy, err := Validate([]ResolvedPathRule{resolved(target, AccessDeny)}, fixture.root, fixture.policyPath, nil)
-		if err != nil || effectiveKind(policy.Rules, target) != TargetKindFile {
+		if err != nil || effectiveKind(policy.rules, target) != TargetKindFile {
 			t.Fatalf("deny IPC %s = %#v, %v", target, policy, err)
 		}
 	}
@@ -230,7 +230,7 @@ func TestValidateSortsByComponentDepthThenLexicalPath(t *testing.T) {
 		t.Fatalf("validate: %v", err)
 	}
 	var paths []string
-	for _, rule := range policy.Rules {
+	for _, rule := range policy.rules {
 		paths = append(paths, rule.CanonicalPath)
 	}
 	want := []string{fixture.policyPath, a, b, deep}

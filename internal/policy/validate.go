@@ -46,7 +46,7 @@ func Validate(resolvedRules []ResolvedPathRule, projectRoot, policyPath string, 
 		}
 		return rules[i].CanonicalPath < rules[j].CanonicalPath
 	})
-	return EffectivePolicy{Rules: rules, Warnings: warnings}, nil
+	return EffectivePolicy{rules: rules, warnings: warnings}, nil
 }
 
 func validateCanonicalDirectory(path, name string) error {

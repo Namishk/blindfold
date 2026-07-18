@@ -48,11 +48,12 @@ func BuildPlan(executable, projectRoot, codexHome string, effective policy.Effec
 	if err := validateDirectory("Codex state", codexHome); err != nil {
 		return Plan{}, err
 	}
-	if effective.Rules == nil {
+	rules := effective.Rules()
+	if rules == nil {
 		return Plan{}, fmt.Errorf("build sandbox plan: effective policy is incomplete")
 	}
 
-	policyIndex, err := validateRules(effective.Rules)
+	policyIndex, err := validateRules(rules)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -63,7 +64,7 @@ func BuildPlan(executable, projectRoot, codexHome string, effective policy.Effec
 		{Operation: MountCodexStateReadWrite, SourcePath: codexHome, TargetPath: codexHome},
 	}
 	for _, access := range []policy.Access{policy.AccessReadWrite, policy.AccessReadOnly, policy.AccessDeny} {
-		for index, rule := range effective.Rules {
+		for index, rule := range rules {
 			if index == policyIndex || rule.Rule.Access != access {
 				continue
 			}
@@ -80,12 +81,12 @@ func BuildPlan(executable, projectRoot, codexHome string, effective policy.Effec
 			mounts = append(mounts, explainRule(operation, rule))
 		}
 	}
-	mounts = append(mounts, explainRule(MountForcedPolicyReadOnly, effective.Rules[policyIndex]))
+	mounts = append(mounts, explainRule(MountForcedPolicyReadOnly, rules[policyIndex]))
 
 	return Plan{
 		Executable: executable,
 		Mounts:     mounts,
-		Warnings:   append([]string(nil), effective.Warnings...),
+		Warnings:   effective.Warnings(),
 	}, nil
 }
 
