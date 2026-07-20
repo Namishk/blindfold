@@ -74,7 +74,7 @@ func Render(output io.Writer, report Report) error {
 	if report.Plan.Network == sandbox.NetworkIsolated {
 		network = "isolated (a private network namespace is used)"
 	}
-	_, err := fmt.Fprintf(output, "Network: %s.\nGit: %s\nLimitations: filesystem paths created after startup are not dynamically protected; environment values, kernel attacks, remote services, and alternate hard-link names are outside the guarantee.\n", network, git)
+	_, err := fmt.Fprintf(output, "Network: %s.\nGit: %s\nLimitations: filesystem paths created after startup are not dynamically protected; environment values, kernel attacks, remote services, and hard-link aliases to files beneath denied directories are outside the guarantee.\n", network, git)
 	if err != nil {
 		return fmt.Errorf("render explanation: %w", err)
 	}

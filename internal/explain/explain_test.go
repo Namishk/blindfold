@@ -47,7 +47,7 @@ Mounts:
   invalid operation=unknown target=/invalid origin=system
 Network: retained (host network namespace is shared).
 Git: warning: Git metadata is denied; repository Git operations are unavailable. External alternates and GIT_DIR are not discovered.
-Limitations: filesystem paths created after startup are not dynamically protected; environment values, kernel attacks, remote services, and alternate hard-link names are outside the guarantee.
+Limitations: filesystem paths created after startup are not dynamically protected; environment values, kernel attacks, remote services, and hard-link aliases to files beneath denied directories are outside the guarantee.
 `
 	if output.String() != want {
 		t.Fatalf("output mismatch\n got: %q\nwant: %q", output.String(), want)
@@ -80,7 +80,7 @@ Host controls:
 Mounts:
 Network: retained (host network namespace is shared).
 Git: Git metadata is inside the project or absent; ordinary Git remains available.
-Limitations: filesystem paths created after startup are not dynamically protected; environment values, kernel attacks, remote services, and alternate hard-link names are outside the guarantee.
+Limitations: filesystem paths created after startup are not dynamically protected; environment values, kernel attacks, remote services, and hard-link aliases to files beneath denied directories are outside the guarantee.
 `
 	if output.String() != want {
 		t.Fatalf("output mismatch\n got: %q\nwant: %q", output.String(), want)
@@ -113,7 +113,7 @@ Mounts:
   enforced operation=deny-file target=/p/secret origin=explicit
 Network: retained (host network namespace is shared).
 Git: Git metadata is inside the project or absent; ordinary Git remains available.
-Limitations: filesystem paths created after startup are not dynamically protected; environment values, kernel attacks, remote services, and alternate hard-link names are outside the guarantee.
+Limitations: filesystem paths created after startup are not dynamically protected; environment values, kernel attacks, remote services, and hard-link aliases to files beneath denied directories are outside the guarantee.
 Command:
   /usr/bin/bwrap --perms 000 --ro-bind-data 3 /p/secret -- /usr/bin/codex '<redacted-agent-argument>' '<redacted-agent-argument>' '<redacted-agent-argument>'
 `

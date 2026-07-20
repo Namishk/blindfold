@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 )
 
 func Validate(resolvedRules []ResolvedPathRule, projectRoot, policyPath string, implicitDenyPaths []string) (EffectivePolicy, error) {
@@ -63,6 +64,7 @@ func validateCanonicalDirectory(path, name string) error {
 type targetClassification struct {
 	kind      TargetKind
 	isRegular bool
+	linkCount uint64
 }
 
 func validateExistingCanonicalPath(path, name string) (targetClassification, error) {
@@ -83,7 +85,11 @@ func validateExistingCanonicalPath(path, name string) (targetClassification, err
 	if info.IsDir() {
 		return targetClassification{kind: TargetKindDirectory}, nil
 	}
-	return targetClassification{kind: TargetKindFile, isRegular: info.Mode().IsRegular()}, nil
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return targetClassification{}, fmt.Errorf("validate %s %s: file link count is unavailable", name, path)
+	}
+	return targetClassification{kind: TargetKindFile, isRegular: info.Mode().IsRegular(), linkCount: uint64(stat.Nlink)}, nil
 }
 
 func validateAbsoluteCleanPath(path, name string) error {
@@ -157,6 +163,9 @@ func validateExplicitPaths(resolved []ResolvedPathRule, projectRoot string) ([]E
 		}
 		if resolvedRule.Rule.Access == AccessDeny && isAncestor(resolvedRule.CanonicalPath, projectRoot) {
 			return nil, nil, fmt.Errorf("validate explicit path %s: deny target contains project root %s", resolvedRule.CanonicalPath, projectRoot)
+		}
+		if resolvedRule.Rule.Access == AccessDeny && target.kind == TargetKindFile && target.linkCount > 1 {
+			return nil, nil, fmt.Errorf("validate explicit path %s: denied file has multiple hard links; remove every alias or deny each pathname", resolvedRule.CanonicalPath)
 		}
 		if resolvedRule.Rule.Access != AccessDeny && !target.isRegular && target.kind != TargetKindDirectory {
 			return nil, nil, fmt.Errorf("validate explicit path %s: %s requires a regular file or directory", resolvedRule.CanonicalPath, resolvedRule.Rule.Access)

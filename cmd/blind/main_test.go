@@ -682,7 +682,7 @@ Mounts:
   enforced operation=deny-file target=/workspace/project/secret origin=explicit
 Network: retained (host network namespace is shared).
 Git: Git metadata is inside the project or absent; ordinary Git remains available.
-Limitations: filesystem paths created after startup are not dynamically protected; environment values, kernel attacks, remote services, and alternate hard-link names are outside the guarantee.
+Limitations: filesystem paths created after startup are not dynamically protected; environment values, kernel attacks, remote services, and hard-link aliases to files beneath denied directories are outside the guarantee.
 `
 	const wantWarnings = "blind: warning: first warning\nblind: warning: second warning\n"
 	if stdout.String() != want || stderr.String() != wantWarnings {

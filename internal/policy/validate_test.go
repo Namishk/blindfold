@@ -78,6 +78,17 @@ func TestValidateRejectsDuplicateCanonicalTargets(t *testing.T) {
 	assertValidateError(t, []ResolvedPathRule{first, second}, fixture, nil, "duplicate canonical target")
 }
 
+func TestValidateRejectsDeniedFileWithHardLinkAlias(t *testing.T) {
+	fixture := newValidateFixture(t)
+	secret := fixture.file(t, ".env")
+	alias := filepath.Join(fixture.root, "harmless.txt")
+	if err := os.Link(secret, alias); err != nil {
+		t.Fatalf("create hard link: %v", err)
+	}
+
+	assertValidateError(t, []ResolvedPathRule{resolved(secret, AccessDeny)}, fixture, nil, "denied file has multiple hard links")
+}
+
 func TestValidateExplicitOverlapRules(t *testing.T) {
 	fixture := newValidateFixture(t)
 	ancestor := fixture.directory(t, "ancestor")

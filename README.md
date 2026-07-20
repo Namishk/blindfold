@@ -334,8 +334,9 @@ protection against:
   to start;
 - remote MCP servers, remote agent services, or network services that already
   have host filesystem access;
-- an alternate hard-link name not covered by a deny rule, or confidentiality of
-  filenames and metadata;
+- hard-link aliases to files beneath a denied directory, or confidentiality of
+  filenames and metadata (an exact denied file with multiple hard links is
+  rejected at startup);
 - dynamic matching of files that do not exist at launch (exact existing paths
   only), or path-level access audit logs;
 - safe Git commits while `.git` is denied; or
