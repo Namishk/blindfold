@@ -25,7 +25,10 @@ expect_failure() {
 
 normal="$TEST_ROOT/normal"
 "$DEMO_SCRIPT" --setup "$normal" >/dev/null
-[[ -f "$normal/.env" && -d "$normal/.git" ]] || fail "setup did not create the demo"
+[[ -f "$normal/.env" && -d "$normal/.git" && -f "$normal/reference/guide.txt" && -f "$normal/workspace/input.txt" ]] || fail "setup did not create the demo"
+grep -q 'network = "isolated"' "$normal/.blindfold.toml" || fail "setup did not isolate networking"
+grep -q 'access = "read-only"' "$normal/.blindfold.toml" || fail "setup omitted read-only content"
+grep -q 'access = "read-write"' "$normal/.blindfold.toml" || fail "setup omitted read-write content"
 "$DEMO_SCRIPT" --cleanup "$normal" >/dev/null
 [[ ! -e "$normal" ]] || fail "cleanup left the demo directory"
 
@@ -67,5 +70,12 @@ expect_failure "$DEMO_SCRIPT" --cleanup "$mismatched_marker"
 missing_parent="$TEST_ROOT/does-not-exist/demo"
 "$DEMO_SCRIPT" --help "$missing_parent" >/dev/null
 "$DEMO_SCRIPT" --help >/dev/null
+
+if [[ "${BLINDFOLD_RUN_DEMO_INTEGRATION:-}" == "1" ]]; then
+    integration="$TEST_ROOT/integration"
+    "$DEMO_SCRIPT" "$integration" > "$TEST_ROOT/integration-output"
+    grep -q 'All Blindfold demo checks passed.' "$TEST_ROOT/integration-output" || fail "verified demo did not report success"
+    [[ ! -e "$integration" ]] || fail "verified demo left its project behind"
+fi
 
 printf 'demo tests passed\n'

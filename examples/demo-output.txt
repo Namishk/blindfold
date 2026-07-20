@@ -1,0 +1,11 @@
+Created disposable demo at /path/to/blindfold-demo
+Verifying policy enforcement inside Blindfold...
+PASS deny blocks file and directory reads and writes
+PASS read-only content is readable but immutable
+PASS read-write project content is writable
+PASS external read-write cache is writable
+PASS isolated network uses a private namespace
+PASS hidden Git metadata is inaccessible
+PASS active policy is immutable
+All Blindfold demo checks passed.
+Removed disposable demo at /path/to/blindfold-demo

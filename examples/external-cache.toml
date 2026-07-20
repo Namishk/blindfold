@@ -1,0 +1,6 @@
+version = 1
+
+[[paths]]
+path = "$BLINDFOLD_CACHE_DIR"
+access = "read-write"
+reason = "external build cache"

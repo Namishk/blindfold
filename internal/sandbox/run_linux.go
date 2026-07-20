@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 type execFunction func(string, []string, []string) error
@@ -35,7 +37,7 @@ func runPlan(plan Plan, exec execFunction) error {
 			for index, backup := range backups {
 				target := 3 + index
 				if backup >= 0 {
-					if err := syscall.Dup2(backup, target); err != nil {
+					if err := unix.Dup3(backup, target, 0); err != nil {
 						errList = append(errList, fmt.Errorf("restore descriptor %d: %w", target, err))
 					}
 					continue
@@ -78,7 +80,7 @@ func runPlan(plan Plan, exec execFunction) error {
 	}
 	for index, source := range sources {
 		target := 3 + index
-		if err := syscall.Dup2(source, target); err != nil {
+		if err := unix.Dup3(source, target, 0); err != nil {
 			return cleanup(fmt.Errorf("map descriptor %d to child descriptor %d: %w", source, target, err), true)
 		}
 	}

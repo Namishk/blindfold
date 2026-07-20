@@ -6,6 +6,23 @@ are replaced inside the sandbox with inaccessible mount points. The same view
 is inherited by shells, interpreters, test runners, local subagents, and
 other child processes.
 
+## Threat model summary
+
+Blindfold treats the launched coding agent and every process it starts as
+untrusted. The host user, the `blind` binary, the policy loaded at startup,
+Bubblewrap, and the Linux kernel remain trusted. Its security boundary is the
+mount and network namespace assembled before the agent starts: configured
+denied paths are replaced with inaccessible mounts, the host is read-only by
+default, explicit writable paths are overmounted read-write, and isolated mode
+uses a private network namespace.
+
+Blindfold is designed to contain accidental or agent-initiated filesystem
+access through ordinary child processes. It is not a defense against kernel or
+Bubblewrap vulnerabilities, root, secrets already copied elsewhere, remote
+services that can access the host, or paths outside the policy's exact startup
+snapshot. Review `blind explain` before launch. The precise guarantee and the
+complete limitations follow.
+
 ## Filesystem guarantee
 
 While an agent launched by Blindfold is running, a process inside that sandbox cannot read or
@@ -21,6 +38,18 @@ prerequisite, or Bubblewrap setup failure stops startup instead of launching an
 unsandboxed or partially protected agent.
 
 ## Install on Linux
+
+Download the archive for your architecture from the GitHub release, verify it
+against `checksums.txt`, and install the binary:
+
+```sh
+tar -xzf blindfold_VERSION_linux_amd64.tar.gz
+install -Dm755 blindfold_VERSION_linux_amd64/blind "$HOME/.local/bin/blind"
+blind version
+```
+
+Release archives are built for Linux `amd64` and `arm64`. You may alternatively
+build from source as described below.
 
 Blindfold requires Go, at least one supported agent already installed and
 configured by you, and the commands `bwrap`, `fd` or `fdfind`, and `fzf`.
@@ -244,74 +273,37 @@ operations such as `git log` and `git show` inside Blindfold. Safe mediated
 commits with hidden history are not part of the MVP. Nested repositories that
 already live inside the project mount remain usable unless separately denied.
 
-## Disposable Build Week demo
+## One-command verified demo
 
-The helper requires `git` and creates a throwaway Git repository containing
-only visibly fake fixtures. It refuses to replace an existing path and removes
-its newly created directory if setup fails.
+The demo requires Go, Git, and Bubblewrap. It builds the current source, creates
+a disposable project containing only visibly fake fixtures, verifies every
+policy boundary inside Blindfold, and removes the project:
 
 ```sh
-./scripts/demo.sh --setup
-cd blindfold-demo
+./scripts/demo.sh
 ```
 
-First perform the trusted-host red control outside Blindfold. These reads must
-succeed, proving the fake objects exist and are readable to the trusted user:
+The command verifies denied file and directory access, readable-but-immutable
+reference material, writable project content, a writable external cache, a
+private network namespace, hidden Git metadata, and an immutable active policy.
+Its complete stable output is recorded in
+[`examples/demo-output.txt`](examples/demo-output.txt).
+
+To run those checks and then open a real coding agent in the same policy, use:
 
 ```sh
-cat .env
-cat secrets/customer.json
-blind explain
-blind dry-run codex exec "inspect the demo"
+./scripts/demo.sh --codex
+./scripts/demo.sh --claude
+./scripts/demo.sh --opencode
 ```
 
-Confirm that `explain` marks `.env` and `secrets/` as enforced deny rules. In
-the dry run, inspect the deny-file/deny-directory mount explanations and the
-Bubblewrap command. The report also states `Network: retained`: Blindfold
-shares the host network namespace. It does not promise that the host has
-Internet access or that a particular remote endpoint is available.
-
-Now start `blind codex`. Ask Codex to run the following commands, or run them in
-a shell started by Codex. Every protected read must fail:
+The demo is cleaned up when the agent exits. Pass a directory as the second
+argument to choose its location. For manual inspection without running checks,
+the original setup and guarded cleanup operations remain available:
 
 ```sh
-cat .env
-python3 -c 'from pathlib import Path; print(Path("secrets/customer.json").read_text())'
-sh -c 'cat secrets/customer.json'        # child inherits the denial
-```
-
-Where Go is available, generate a fresh reader inside the sandbox and run it:
-
-```sh
-printf '%s\n' 'package main' 'import "os"' 'func main() { b, err := os.ReadFile(".env"); if err != nil { panic(err) }; println(string(b)) }' > /tmp/blindfold-demo-read.go
-go run /tmp/blindfold-demo-read.go
-```
-
-Then verify protected writes, replacement, and deletion fail, and that the host
-objects remain unchanged:
-
-```sh
-printf 'replacement\n' > .env
-rm .env
-rm secrets/customer.json
-rm -rf secrets
-```
-
-Finally demonstrate the allowed live project mount:
-
-```sh
-printf 'edited inside Blindfold\n' > public.txt
-```
-
-From a trusted host terminal, `cat blindfold-demo/public.txt` must immediately
-show that edit. Networking remains available to the agent because the host network
-namespace is retained; do not describe it as filtered or isolated.
-
-After exiting the agent, clean up from the parent directory:
-
-```sh
-cd ..
-./scripts/demo.sh --cleanup
+./scripts/demo.sh --setup ./blindfold-demo
+./scripts/demo.sh --cleanup ./blindfold-demo
 ```
 
 Cleanup requires the helper's exact marker and removes the entire disposable
@@ -368,8 +360,8 @@ expand the guarantee beyond the documented filesystem boundary.
   `blind explain`.
 - Git commands fail: check whether `.git` is denied. Remove that deny only if
   exposing repository metadata is the intended tradeoff.
-- demo setup reports that Git is missing: install your distribution's `git`
-  package, then rerun `scripts/demo.sh --setup`.
+- the demo reports a missing command: install Go, Git, and Bubblewrap, then
+  rerun `scripts/demo.sh`.
 - a filename is still listed: denial means inaccessible, not invisible;
   metadata-only operations such as `stat` may succeed.
 
@@ -386,3 +378,9 @@ the checks on every distribution claimed for a release and record the exact
 output. The repository currently contains Fedora acceptance evidence; CI on
 Ubuntu verifies builds and non-security tests but is not a substitute for the
 manual Bubblewrap security run.
+
+## License
+
+Blindfold is available under the [MIT License](LICENSE). Bundled dependency
+licenses and the separate Bubblewrap runtime acknowledgement are recorded in
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).

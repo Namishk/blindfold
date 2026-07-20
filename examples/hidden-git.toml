@@ -1,0 +1,5 @@
+version = 1
+
+[settings]
+network = "shared"
+git_history = "hidden"
