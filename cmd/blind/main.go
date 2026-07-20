@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
+	"strings"
 
 	"blindfold/internal/explain"
 	"blindfold/internal/initui"
@@ -47,6 +49,7 @@ type commandDependencies struct {
 	inspectAgent     func(sandbox.AgentRequirements) (sandbox.PreflightResult, error)
 	buildAgent       func(sandbox.Plan, string, string, []string, []string, []sandbox.GitTarget) (sandbox.Plan, error)
 	runPlan          func(sandbox.Plan) error
+	runDemo          func([]string, io.Reader, io.Writer, io.Writer) error
 }
 
 func productionDependencies() commandDependencies {
@@ -72,6 +75,7 @@ func productionDependencies() commandDependencies {
 		inspectAgent:     inspectAgentPreflight,
 		buildAgent:       sandbox.BuildAgentBubblewrapPlan,
 		runPlan:          sandbox.Run,
+		runDemo:          runDemo,
 	}
 }
 
@@ -95,7 +99,7 @@ func runWithDependencies(args []string, stdout, stderr io.Writer, dependencies c
 			return 0
 		}
 		if len(args) != 2 || !writeCommandUsage(stdout, args[1]) {
-			fmt.Fprintln(stderr, "blind: help accepts one command: init, codex, claude, opencode, explain, dry-run, or version")
+			fmt.Fprintln(stderr, "blind: help accepts one command: init, demo, codex, claude, opencode, explain, dry-run, or version")
 			return 2
 		}
 		return 0
@@ -109,7 +113,23 @@ func runWithDependencies(args []string, stdout, stderr io.Writer, dependencies c
 			return 2
 		}
 
-		fmt.Fprintf(stdout, "blind %s (%s, policy version %d)\n", buildVersion, runtime.Version(), policy.CurrentVersion)
+		fmt.Fprintf(stdout, "blind %s (%s, policy version %d)\n", binaryVersion(), runtime.Version(), policy.CurrentVersion)
+		return 0
+	case "demo":
+		if isHelpRequest(args[1:]) {
+			writeCommandUsage(stdout, "demo")
+			return 0
+		}
+		if err := dependencies.runDemo(args[1:], dependencies.stdin, stdout, stderr); err != nil {
+			fmt.Fprintf(stderr, "blind: %v\n", err)
+			return commandExitCode(err)
+		}
+		return 0
+	case "__demo-verify":
+		if err := verifyDemoSandbox(stdout); err != nil {
+			fmt.Fprintf(stderr, "blind demo: FAIL %v\n", err)
+			return 1
+		}
 		return 0
 	case "codex", "claude", "opencode":
 		if isHelpRequest(args[1:]) {
@@ -256,6 +276,17 @@ func isAgentName(name string) bool {
 
 func isHelpRequest(args []string) bool {
 	return len(args) == 1 && (args[0] == "-h" || args[0] == "--help")
+}
+
+func binaryVersion() string {
+	if buildVersion != "dev" {
+		return strings.TrimPrefix(buildVersion, "v")
+	}
+	info, ok := debug.ReadBuildInfo()
+	if !ok || info.Main.Version == "" || info.Main.Version == "(devel)" {
+		return buildVersion
+	}
+	return strings.TrimPrefix(info.Main.Version, "v")
 }
 
 type commandError struct {
@@ -525,6 +556,7 @@ func launchError(err error) error     { return commandError{exitCode: 4, err: er
 func writeUsage(output io.Writer) {
 	fmt.Fprint(output, `Usage:
   blind init [project]
+  blind demo [--codex|--claude|--opencode]
   blind codex [arguments...]
   blind claude [arguments...]
   blind opencode [arguments...]
@@ -539,6 +571,7 @@ Blindfold runs coding agents with repository-selected paths made inaccessible.
 func writeCommandUsage(output io.Writer, command string) bool {
 	usage := map[string]string{
 		"init":     "Usage: blind init [project]\n\nCreate .blindfold.toml using the interactive path selector.\n",
+		"demo":     "Usage: blind demo [--codex|--claude|--opencode]\n\nCreate a disposable project and verify filesystem, Git, and network restrictions.\n",
 		"codex":    "Usage: blind codex [arguments...]\n\nRun Codex inside the Blindfold sandbox and forward all arguments unchanged.\n",
 		"claude":   "Usage: blind claude [arguments...]\n\nRun Claude Code inside the Blindfold sandbox and forward all arguments unchanged.\n",
 		"opencode": "Usage: blind opencode [arguments...]\n\nRun OpenCode inside the Blindfold sandbox and forward all arguments unchanged.\n",

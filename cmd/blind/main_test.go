@@ -29,6 +29,7 @@ func TestHelpDoesNotRequirePolicy(t *testing.T) {
 	}
 	const expected = `Usage:
   blind init [project]
+  blind demo [--codex|--claude|--opencode]
   blind codex [arguments...]
   blind claude [arguments...]
   blind opencode [arguments...]
@@ -52,6 +53,7 @@ func TestCommandHelpDoesNotRequirePolicy(t *testing.T) {
 		want string
 	}{
 		{args: []string{"help", "init"}, want: "Usage: blind init [project]\n\nCreate .blindfold.toml using the interactive path selector.\n"},
+		{args: []string{"demo", "--help"}, want: "Usage: blind demo [--codex|--claude|--opencode]\n\nCreate a disposable project and verify filesystem, Git, and network restrictions.\n"},
 		{args: []string{"codex", "--help"}, want: "Usage: blind codex [arguments...]\n\nRun Codex inside the Blindfold sandbox and forward all arguments unchanged.\n"},
 		{args: []string{"claude", "--help"}, want: "Usage: blind claude [arguments...]\n\nRun Claude Code inside the Blindfold sandbox and forward all arguments unchanged.\n"},
 		{args: []string{"opencode", "--help"}, want: "Usage: blind opencode [arguments...]\n\nRun OpenCode inside the Blindfold sandbox and forward all arguments unchanged.\n"},
@@ -142,7 +144,7 @@ func TestHelpAndCommandArgumentErrorsAreLiteral(t *testing.T) {
 		args []string
 		want string
 	}{
-		{args: []string{"help", "unknown"}, want: "blind: help accepts one command: init, codex, claude, opencode, explain, dry-run, or version\n"},
+		{args: []string{"help", "unknown"}, want: "blind: help accepts one command: init, demo, codex, claude, opencode, explain, dry-run, or version\n"},
 		{args: []string{"--help", "extra"}, want: "blind: --help does not accept arguments\n"},
 		{args: []string{"explain", "extra"}, want: "blind: explain accepts one optional agent: codex, claude, or opencode\n"},
 	}
@@ -649,12 +651,30 @@ func TestVersionReportsBuildGoAndPolicyVersions(t *testing.T) {
 	if exitCode != 0 {
 		t.Fatalf("exit code = %d, want 0", exitCode)
 	}
-	expected := fmt.Sprintf("blind %s (%s, policy version %d)\n", buildVersion, runtime.Version(), policy.CurrentVersion)
+	expected := fmt.Sprintf("blind %s (%s, policy version %d)\n", binaryVersion(), runtime.Version(), policy.CurrentVersion)
 	if stdout.String() != expected {
 		t.Fatalf("stdout = %q, want %q", stdout.String(), expected)
 	}
 	if stderr.String() != "" {
 		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+}
+
+func TestDemoForwardsAgentOptionToDemoRunner(t *testing.T) {
+	var gotArgs []string
+	dependencies := commandDependencies{stdin: strings.NewReader("input")}
+	dependencies.runDemo = func(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+		gotArgs = append([]string(nil), args...)
+		if stdin != dependencies.stdin {
+			t.Fatal("demo stdin was not forwarded")
+		}
+		fmt.Fprintln(stdout, "demo complete")
+		return nil
+	}
+	var stdout, stderr bytes.Buffer
+	exitCode := runWithDependencies([]string{"demo", "--claude"}, &stdout, &stderr, dependencies)
+	if exitCode != 0 || !reflect.DeepEqual(gotArgs, []string{"--claude"}) || stdout.String() != "demo complete\n" || stderr.String() != "" {
+		t.Fatalf("exit = %d, args = %q, stdout = %q, stderr = %q", exitCode, gotArgs, stdout.String(), stderr.String())
 	}
 }
 
@@ -867,6 +887,7 @@ func TestUnknownCommandIsAUsageError(t *testing.T) {
 	const expected = `blind: unknown command "launch"
 Usage:
   blind init [project]
+  blind demo [--codex|--claude|--opencode]
   blind codex [arguments...]
   blind claude [arguments...]
   blind opencode [arguments...]

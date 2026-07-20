@@ -40,6 +40,18 @@ func CheckPreflight() (PreflightResult, error) {
 	return CheckAgentPreflight(AgentRequirements{Executable: "codex", DisplayName: "Codex", StateEnvironment: "CODEX_HOME", DefaultStateDirectory: ".codex"})
 }
 
+// CheckBubblewrapPreflight verifies the runtime needed for a sandbox that does
+// not launch a configured coding agent.
+func CheckBubblewrapPreflight() (string, error) {
+	dependencies := preflightDependencies{
+		lookPath: exec.LookPath,
+		run: func(executable string, args ...string) ([]byte, error) {
+			return exec.Command(executable, args...).CombinedOutput()
+		},
+	}
+	return checkBubblewrap(dependencies)
+}
+
 func CheckAgentPreflight(requirements AgentRequirements) (PreflightResult, error) {
 	return checkPreflight(preflightDependencies{
 		lookPath: exec.LookPath,
@@ -56,15 +68,8 @@ func checkPreflight(dependencies preflightDependencies, optionalRequirements ...
 	if len(optionalRequirements) == 1 {
 		requirements = optionalRequirements[0]
 	}
-	bubblewrapExecutable, err := resolveExecutable(dependencies.lookPath, "bwrap", "Bubblewrap")
+	bubblewrapExecutable, err := checkBubblewrap(dependencies)
 	if err != nil {
-		return PreflightResult{}, err
-	}
-	output, err := dependencies.run(bubblewrapExecutable, "--version")
-	if err != nil {
-		return PreflightResult{}, fmt.Errorf("check Bubblewrap version: run %s --version: %w", bubblewrapExecutable, err)
-	}
-	if err := validateBubblewrapVersion(string(output)); err != nil {
 		return PreflightResult{}, err
 	}
 
@@ -82,6 +87,21 @@ func checkPreflight(dependencies preflightDependencies, optionalRequirements ...
 		AgentExecutable:      agentExecutable,
 		AgentState:           agentState,
 	}, nil
+}
+
+func checkBubblewrap(dependencies preflightDependencies) (string, error) {
+	bubblewrapExecutable, err := resolveExecutable(dependencies.lookPath, "bwrap", "Bubblewrap")
+	if err != nil {
+		return "", err
+	}
+	output, err := dependencies.run(bubblewrapExecutable, "--version")
+	if err != nil {
+		return "", fmt.Errorf("check Bubblewrap version: run %s --version: %w", bubblewrapExecutable, err)
+	}
+	if err := validateBubblewrapVersion(string(output)); err != nil {
+		return "", err
+	}
+	return bubblewrapExecutable, nil
 }
 
 func resolveExecutable(lookPath func(string) (string, error), name, dependencyName string) (string, error) {

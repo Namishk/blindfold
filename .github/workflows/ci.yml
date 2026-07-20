@@ -22,13 +22,13 @@ jobs:
           cache: true
 
       - name: Check shell syntax
-        run: bash -n scripts/install.sh scripts/install_test.sh scripts/demo.sh scripts/demo_verify.sh scripts/demo_test.sh
+        run: bash -n scripts/install.sh scripts/install_test.sh scripts/install-release.sh scripts/install_release_test.sh
 
       - name: Run installer harness
         run: scripts/install_test.sh
 
-      - name: Run demo harness
-        run: scripts/demo_test.sh
+      - name: Run release installer harness
+        run: scripts/install_release_test.sh
 
       - name: Check formatting
         shell: bash
@@ -47,3 +47,37 @@ jobs:
 
       - name: Build
         run: go build ./...
+
+  bubblewrap:
+    name: Bubblewrap security checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build Bubblewrap 0.11.2
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc libcap-dev libselinux1-dev meson ninja-build pkg-config
+          curl -fsSLO https://github.com/containers/bubblewrap/releases/download/v0.11.2/bubblewrap-0.11.2.tar.xz
+          printf '%s  %s\n' '69abc30005d2186baf7737feacd8da35633b93cf5af38838ecff17c5f8e924f6' 'bubblewrap-0.11.2.tar.xz' | sha256sum -c -
+          tar -xf bubblewrap-0.11.2.tar.xz
+          meson setup bubblewrap-0.11.2/_build bubblewrap-0.11.2
+          meson compile -C bubblewrap-0.11.2/_build
+          sudo meson install -C bubblewrap-0.11.2/_build
+          bwrap --version
+
+      - name: Permit unprivileged user namespaces
+        run: |
+          if sysctl kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
+      - name: Run Bubblewrap integration suite
+        run: go test ./...

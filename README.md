@@ -48,6 +48,19 @@ install -Dm755 blindfold_VERSION_linux_amd64/blind "$HOME/.local/bin/blind"
 blind version
 ```
 
+From a source checkout, the release installer performs the download, checksum,
+architecture selection, atomic installation, and installed-version check:
+
+```sh
+./scripts/install-release.sh          # latest release
+./scripts/install-release.sh v0.1.0   # specific release
+```
+
+It installs to `~/.local/bin/blind` by default. Set
+`BLINDFOLD_INSTALL_DIR` to choose another directory. `blind version` reports
+the version embedded in that installed binary; official release archives embed
+their tag version.
+
 Release archives are built for Linux `amd64` and `arm64`. You may alternatively
 build from source as described below.
 
@@ -275,12 +288,12 @@ already live inside the project mount remain usable unless separately denied.
 
 ## One-command verified demo
 
-The demo requires Go, Git, and Bubblewrap. It builds the current source, creates
-a disposable project containing only visibly fake fixtures, verifies every
-policy boundary inside Blindfold, and removes the project:
+The demo requires only the installed `blind` binary and Bubblewrap. It creates a
+disposable project containing only visibly fake fixtures, verifies every policy
+boundary inside Blindfold, and removes the project:
 
 ```sh
-./scripts/demo.sh
+blind demo
 ```
 
 The command verifies denied file and directory access, readable-but-immutable
@@ -292,23 +305,13 @@ Its complete stable output is recorded in
 To run those checks and then open a real coding agent in the same policy, use:
 
 ```sh
-./scripts/demo.sh --codex
-./scripts/demo.sh --claude
-./scripts/demo.sh --opencode
+blind demo --codex
+blind demo --claude
+blind demo --opencode
 ```
 
-The demo is cleaned up when the agent exits. Pass a directory as the second
-argument to choose its location. For manual inspection without running checks,
-the original setup and guarded cleanup operations remain available:
-
-```sh
-./scripts/demo.sh --setup ./blindfold-demo
-./scripts/demo.sh --cleanup ./blindfold-demo
-```
-
-Cleanup requires the helper's exact marker and removes the entire disposable
-repository, including its generated `.git`, policy, fake fixtures, and any demo
-edits. No demo fixture is tracked in the Blindfold repository.
+The demo is cleaned up when the checks finish or the selected agent exits. No
+demo fixture is tracked in the Blindfold repository.
 
 ## MVP non-goals and limitations
 
@@ -360,8 +363,8 @@ expand the guarantee beyond the documented filesystem boundary.
   `blind explain`.
 - Git commands fail: check whether `.git` is denied. Remove that deny only if
   exposing repository metadata is the intended tradeoff.
-- the demo reports a missing command: install Go, Git, and Bubblewrap, then
-  rerun `scripts/demo.sh`.
+- the demo reports that Bubblewrap is missing or too old: install Bubblewrap
+  0.11.0 or newer, then rerun `blind demo`.
 - a filename is still listed: denial means inaccessible, not invisible;
   metadata-only operations such as `stat` may succeed.
 
@@ -375,9 +378,9 @@ the fake denied reads with `cat`, Python, and generated Go, confirm a live
 allowed edit, compare `blind explain` and `blind dry-run` with the policy, and
 confirm terminating the parent terminal ends the sandboxed process tree. Repeat
 the checks on every distribution claimed for a release and record the exact
-output. The repository currently contains Fedora acceptance evidence; CI on
-Ubuntu verifies builds and non-security tests but is not a substitute for the
-manual Bubblewrap security run.
+output. The repository currently contains Fedora acceptance evidence. CI builds
+Bubblewrap from its pinned source archive on Ubuntu and runs the complete
+security suite, but interactive terminal acceptance remains manual.
 
 ## License
 
