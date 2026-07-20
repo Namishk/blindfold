@@ -64,10 +64,12 @@ interactive steps:
    path, **Custom** to select from the complete matched file and directory list,
    or **Manual** to import nothing from `.gitignore`.
 3. Browse the project tree. Use Space to select a file or directory; the row
-   shows its access level. Left/Right cycles a selected row through `deny`,
-   `read-only`, and `read-write`. On an unselected directory, Right enters and
-   Left returns to its parent; Backspace always returns to the parent. Enter
-   submits all selections.
+   shows its access level. `[x]` marks a selected path, while `[~]` on a
+   directory means it contains selected descendants. Left/Right cycles a
+   selected row through `deny`, `read-only`, and `read-write`. On an unselected
+   directory, Right enters and Left returns to its parent; Backspace always
+   returns to the parent. The browser preserves selections and each directory's
+   cursor position while navigating. Enter submits all selections.
 4. Choose whether the agent may share the host network or receives an isolated
    network namespace.
 5. In a Git repository, choose whether Git history remains visible.

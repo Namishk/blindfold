@@ -64,6 +64,35 @@ func TestTreeBrowserTogglesDirectoryCheckbox(t *testing.T) {
 	}
 }
 
+func TestTreeBrowserPreservesSelectionsAndCursorAcrossDirectoryNavigation(t *testing.T) {
+	root := t.TempDir()
+	for _, directory := range []string{"first", "private"} {
+		if err := os.Mkdir(filepath.Join(root, directory), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "private", "token"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	input := bufio.NewReader(strings.NewReader("\x1b[B\x1b[C \x7f\x1b[C\r"))
+	var output bytes.Buffer
+	paths, err := browseTree(input, &output, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []selectedPath{{path: "private/token", access: policy.AccessDeny}}
+	if !reflect.DeepEqual(paths, want) {
+		t.Fatalf("paths = %#v, want %#v", paths, want)
+	}
+	if !strings.Contains(output.String(), "[~] private/") {
+		t.Fatalf("browser output = %q, want saved descendant selection", output.String())
+	}
+	if strings.Count(output.String(), "[x] token  <deny>") != 2 {
+		t.Fatalf("browser output = %q, want selected file before and after re-entry", output.String())
+	}
+}
+
 func TestTreeBrowserCancellationReturnsNoSelection(t *testing.T) {
 	paths, err := browseTree(bufio.NewReader(strings.NewReader("\x03")), &bytes.Buffer{}, t.TempDir())
 	if !errors.Is(err, ErrCancelled) || paths != nil {

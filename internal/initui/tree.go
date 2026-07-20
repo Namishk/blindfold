@@ -44,15 +44,17 @@ func browseProjectTree(reader *bufio.Reader, input *os.File, output io.Writer, r
 
 func browseTree(reader *bufio.Reader, output io.Writer, root string) ([]selectedPath, error) {
 	current := root
-	cursor := 0
+	cursors := map[string]int{root: 0}
 	selected := make(map[string]policy.Access)
 	for {
+		cursor := cursors[current]
 		entries, err := readTreeEntries(current)
 		if err != nil {
 			return nil, err
 		}
 		if cursor >= len(entries) {
 			cursor = max(0, len(entries)-1)
+			cursors[current] = cursor
 		}
 		if err := renderTree(output, root, current, entries, cursor, selected); err != nil {
 			return nil, err
@@ -67,16 +69,15 @@ func browseTree(reader *bufio.Reader, output io.Writer, root string) ([]selected
 		switch key {
 		case "up":
 			if cursor > 0 {
-				cursor--
+				cursors[current]--
 			}
 		case "down":
 			if cursor+1 < len(entries) {
-				cursor++
+				cursors[current]++
 			}
 		case "parent":
 			if current != root {
 				current = filepath.Dir(current)
-				cursor = 0
 			}
 		case "left":
 			if cycleSelectedAccess(entries, cursor, current, root, selected, -1) {
@@ -84,7 +85,6 @@ func browseTree(reader *bufio.Reader, output io.Writer, root string) ([]selected
 			}
 			if current != root {
 				current = filepath.Dir(current)
-				cursor = 0
 			}
 		case "right":
 			if cycleSelectedAccess(entries, cursor, current, root, selected, 1) {
@@ -92,7 +92,6 @@ func browseTree(reader *bufio.Reader, output io.Writer, root string) ([]selected
 			}
 			if len(entries) > 0 && entries[cursor].isDir {
 				current = filepath.Join(current, entries[cursor].name)
-				cursor = 0
 			}
 		case "space":
 			if len(entries) == 0 {
@@ -207,10 +206,13 @@ func renderTree(output io.Writer, root, current string, entries []treeEntry, cur
 		if relErr != nil {
 			return fmt.Errorf("render project entry: %w", relErr)
 		}
+		relative = filepath.ToSlash(relative)
 		checkbox := "[ ]"
-		access, ok := selected[filepath.ToSlash(relative)]
+		access, ok := selected[relative]
 		if ok {
 			checkbox = "[x]"
+		} else if entry.isDir && hasSelectedDescendant(selected, relative) {
+			checkbox = "[~]"
 		}
 		pointer := " "
 		if index == cursor {
@@ -230,6 +232,15 @@ func renderTree(output io.Writer, root, current string, entries []treeEntry, cur
 		return fmt.Errorf("render path browser: %w", err)
 	}
 	return nil
+}
+
+func hasSelectedDescendant(selected map[string]policy.Access, directory string) bool {
+	for path := range selected {
+		if isPathAncestor(directory, path) {
+			return true
+		}
+	}
+	return false
 }
 
 func readTreeKey(reader *bufio.Reader) (string, error) {
