@@ -1,73 +1,67 @@
 # Blindfold
 
-Blindfold launches coding agents inside a Bubblewrap mount namespace on Linux.
-The project remains live and writable, while exact paths selected by the user
-are replaced inside the sandbox with inaccessible mount points. The same view
-is inherited by shells, interpreters, test runners, local subagents, and
-other child processes.
+[![CI](https://github.com/Namishk/blindfold/actions/workflows/ci.yml/badge.svg)](https://github.com/Namishk/blindfold/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Namishk/blindfold)](https://github.com/Namishk/blindfold/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Platform: Linux](https://img.shields.io/badge/Platform-Linux-blue.svg)](https://www.linux.org/)
 
-## Threat model summary
+> Blindfold your agents before they wander into your secrets.
 
-Blindfold treats the launched coding agent and every process it starts as
-untrusted. The host user, the `blind` binary, the policy loaded at startup,
-Bubblewrap, and the Linux kernel remain trusted. Its security boundary is the
-mount and network namespace assembled before the agent starts: configured
-denied paths are replaced with inaccessible mounts, the host is read-only by
-default, explicit writable paths are overmounted read-write, and isolated mode
-uses a private network namespace.
+Blindfold runs coding agents in an OS-enforced sandbox. You decide which files
+an agent can read or modify, whether it can access the network, and whether it
+can see Git history. The restrictions apply to the agent and every process it
+starts, including shells, test runners, interpreters, and subagents.
 
-Blindfold is designed to contain accidental or agent-initiated filesystem
-access through ordinary child processes. It is not a defense against kernel or
-Bubblewrap vulnerabilities, root, secrets already copied elsewhere, remote
-services that can access the host, or paths outside the policy's exact startup
-snapshot. Review `blind explain` before launch. The precise guarantee and the
-complete limitations follow.
+Blindfold supports Codex, Claude Code, and OpenCode on Linux (`amd64` and
+`arm64`). macOS and Windows are not currently supported.
 
-## Filesystem guarantee
+## Why Blindfold?
 
-While an agent launched by Blindfold is running, a process inside that sandbox cannot read or
-modify the host object reachable through a configured `deny` path. For a file,
-its name and metadata may remain visible, but opening it for data access,
-reading, writing, truncating, renaming, or replacing it must fail. A denied
-directory also denies traversal and all current and future descendants.
+Instructions such as “do not read `.env`” are not security boundaries. An agent
+can access the same file through a shell, script, package manager, or another
+tool. Blindfold uses Bubblewrap to restrict the entire process tree at the
+operating-system level.
 
-This is a filesystem guarantee for the configured path, not a claim that the
-filename disappears or that information already copied elsewhere is retracted.
-Blindfold fails closed: an invalid policy, unresolved required path, missing
-prerequisite, or Bubblewrap setup failure stops startup instead of launching an
-unsandboxed or partially protected agent.
+- The host filesystem is read-only by default.
+- The project and explicitly allowed paths remain writable.
+- Denied paths are inaccessible.
+- Network access can be shared or isolated.
+- Git history can be visible or hidden.
+- Invalid policies and sandbox failures stop the agent from launching.
 
-## Install on Linux
+Use `blind explain` to inspect the effective sandbox before launch.
 
-Download the archive for your architecture from the GitHub release, verify it
-against `checksums.txt`, and install the binary:
+## Requirements
 
-```sh
-tar -xzf blindfold_VERSION_linux_amd64.tar.gz
-install -Dm755 blindfold_VERSION_linux_amd64/blind "$HOME/.local/bin/blind"
-blind version
-```
+- Linux
+- Bubblewrap 0.11.0 or newer
+- Codex, Claude Code, or OpenCode, already installed and configured,
+  when launching a coding agent
+- `fd` (or `fdfind`) and `fzf` for the interactive `blind init` command
 
-From a source checkout, the release installer performs the download, checksum,
-architecture selection, atomic installation, and installed-version check:
+The host must allow the unprivileged namespaces required by Bubblewrap.
+Blindfold does not install or configure coding agents.
+
+The standard `blind demo` command does not require a coding agent or API key.
+
+## Quickstart
+
+For judging, clone this repository and install the published `v0.1.0` binary
+without rebuilding it:
 
 ```sh
-./scripts/install-release.sh          # latest release
-./scripts/install-release.sh v0.1.0   # specific release
+./scripts/install-release.sh v0.1.0
+export PATH="$HOME/.local/bin:$PATH"
+blind demo
 ```
 
-It installs to `~/.local/bin/blind` by default. Set
-`BLINDFOLD_INSTALL_DIR` to choose another directory. `blind version` reports
-the version embedded in that installed binary; official release archives embed
-their tag version.
+The release installer selects the Linux `amd64` or `arm64` archive, verifies
+its SHA-256 checksum, installs `blind` to `~/.local/bin`, and checks the
+installed version. The demo then creates disposable fake fixtures and exercises
+the filesystem, network, and Git restrictions without requiring an API key or
+coding-agent session.
 
-Release archives are built for Linux `amd64` and `arm64`. You may alternatively
-build from source as described below.
-
-Blindfold requires Go, at least one supported agent already installed and
-configured by you, and the commands `bwrap`, `fd` or `fdfind`, and `fzf`.
-Bubblewrap 0.11.0 or newer is
-required. From this repository:
+To build and install from a source checkout instead:
 
 ```sh
 ./scripts/install.sh
@@ -75,101 +69,43 @@ export PATH="$HOME/.local/bin:$PATH"
 blind version
 ```
 
-The installer detects prerequisites before changing the system. When packages
-are missing, it supports `apt-get` (Debian and Ubuntu), `dnf` (Fedora-family),
-`pacman` (Arch-family), and `zypper` (openSUSE). It displays the exact `sudo`
-command and asks before running it. Other Linux distributions work when the
-required commands are already installed; otherwise the installer reports the
-packages for you to install manually.
+The installer checks dependencies and installs Blindfold to
+`~/.local/bin/blind`. To build it directly, use the Go version declared in
+[`go.mod`](go.mod):
 
-The installer never installs or configures coding agents. It builds Blindfold,
-installs it as `~/.local/bin/blind`, and verifies `blind version`. Distribution package
-versions vary: for example, older stable releases may ship Bubblewrap older than
-0.11.0 and therefore require a newer trusted package source or a distribution
-upgrade.
+```sh
+go build -o blind ./cmd/blind
+```
 
-## Set up a project
-
-Run the selector at a project root (or pass a path):
+Create a policy from your project root:
 
 ```sh
 cd /path/to/project
 blind init
-# equivalent from elsewhere: blind init /path/to/project
+blind explain
 ```
 
-`blind init` writes policy settings and exact paths to `.blindfold.toml` through five
-interactive steps:
-
-1. If `.env` exists, choose whether to protect it.
-2. If `.gitignore` exists, choose **Yes** to protect every currently matched
-   path, **Custom** to select from the complete matched file and directory list,
-   or **Manual** to import nothing from `.gitignore`.
-3. Browse the project tree. Use Space to select a file or directory; the row
-   shows its access level. `[x]` marks a selected path, while `[~]` on a
-   directory means it contains selected descendants. Left/Right cycles a
-   selected row through `deny`, `read-only`, and `read-write`. On an unselected
-   directory, Right enters and Left returns to its parent; Backspace always
-   returns to the parent. The browser preserves selections and each directory's
-   cursor position while navigating. Enter submits all selections.
-4. Choose whether the agent may share the host network or receives an isolated
-   network namespace.
-5. In a Git repository, choose whether Git history remains visible.
-
-Git ignore rules remain hints rather than an automatic security policy: only
-the option chosen in step 2 is written. `.git` is managed by step 5 rather than
-the file tree. The
-initializer refuses to overwrite an existing policy and never previews file
-contents.
-
-Inspect before launching:
+Then launch an agent:
 
 ```sh
-blind explain
-blind explain claude
-blind dry-run
-blind dry-run codex exec "run the focused tests"
-blind dry-run opencode run "run the focused tests"
 blind codex
-blind codex "inspect the current change"
-blind codex exec "run the focused tests"
-blind claude "inspect the current change"
-blind opencode run "inspect the current change"
+blind claude
+blind opencode run
 ```
 
-Supported agent commands are `codex`, `claude`, and `opencode`. Codex remains
-the default for `blind explain` and `blind dry-run` when no agent name is given.
-Each adapter preserves user arguments, validates agent-specific directory
-options against the project boundary, and adds only the permission-bypass flag
-required by that agent. OpenCode needs no injected bypass flag because its tools
-are enabled by default.
+Additional arguments pass through to the agent. For example:
 
-The selected agent's state directory is writable so authentication, sessions,
-and settings continue to work: `CODEX_HOME` or `~/.codex` for Codex,
-`CLAUDE_CONFIG_DIR` or `~/.claude` for Claude Code, and
-`$XDG_DATA_HOME/opencode` or `~/.local/share/opencode` for OpenCode. The rest of
-the host remains in the base read-only view unless the policy grants write
-access.
+```sh
+blind codex exec "run the focused tests"
+```
 
-`blind explain [agent]` reports resolved rules, implicit host-control restrictions,
-effective mounts, Git behavior, retained networking, and applicable
-limitations. `blind dry-run` compiles the same plan without mounting or
-starting the agent; its mount entries show that denial comes from inaccessible
-mounts, not a blacklist of commands. Agent arguments are forwarded as an
-argument vector, not interpolated by a shell.
+Use `blind dry-run` to print the complete sandbox command without running it.
 
-The default host filesystem view is read-only. The project and explicit
-`read-write` paths are overmounted writable, deny mounts are applied last, and
-the active `.blindfold.toml` is readable but not writable in the sandbox.
+## Policy
 
-## Policy configuration reference
-
-Blindfold reads the nearest `.blindfold.toml` found in the current directory or
-one of its parents. The file must be a regular file. Unknown fields, missing
-required fields, unsupported values, and invalid combinations stop launch; they
-are never silently ignored.
-
-A complete example using every configurable field is:
+Blindfold loads the nearest `.blindfold.toml` in the current directory or one
+of its parents. A policy can control networking, Git history, and exact file or
+directory paths:
 
 ```toml
 version = 1
@@ -187,122 +123,75 @@ reason = "local application credentials"
 [[paths]]
 path = "docs/reference"
 access = "read-only"
-reason = "agent may inspect but not modify reference material"
 
 [[paths]]
 path = "$SHARED_BUILD_CACHE"
 access = "read-write"
-optional = false
-reason = "external build cache"
 ```
 
-### Top-level fields
+### Settings
 
-| Field | Required | Allowed values | Meaning |
-| --- | --- | --- | --- |
-| `version` | Yes | `1` | Policy format version. Any other version is rejected. |
-| `settings` | No | `[settings]` table | Basic sandbox and repository behavior. Each omitted setting uses its compatibility default. |
-| `paths` | No | Repeated `[[paths]]` tables | Exact file or directory rules. An empty list is valid; Blindfold still applies its implicit host-control denies and protects the active policy. |
+| Field         | Default     | Values                   | Effect                                                        |
+| ------------- | ----------- | ------------------------ | ------------------------------------------------------------- |
+| `network`     | `"shared"`  | `"shared"`, `"isolated"` | Share the host network or create a private network namespace. |
+| `git_history` | `"visible"` | `"visible"`, `"hidden"`  | Keep Git metadata available or deny repository history.       |
 
-### `[settings]` fields
+Hiding Git history disables commands such as `git log` and `git show` inside
+the sandbox. Mediated Git operations with hidden history are not yet supported.
 
-| Field | Required | Default | Meaning |
-| --- | --- | --- | --- |
-| `network` | No | `"shared"` | `"shared"` retains the host network namespace. `"isolated"` creates a private network namespace and does not add network interfaces. |
-| `git_history` | No | `"visible"` | `"visible"` keeps ordinary Git behavior. `"hidden"` denies `.git` and discovered external worktree or submodule metadata, disabling repository-history operations inside Blindfold. |
+### Path rules
 
-### `[[paths]]` fields
+| Field      | Required | Meaning                                                  |
+| ---------- | -------- | -------------------------------------------------------- |
+| `path`     | Yes      | File or directory to control.                            |
+| `access`   | Yes      | `"deny"`, `"read-only"`, or `"read-write"`.              |
+| `optional` | No       | Skip an absent path with a warning. Defaults to `false`. |
+| `reason`   | No       | Explanation shown by inspection commands.                |
 
-| Field | Required | Default | Meaning |
-| --- | --- | --- | --- |
-| `path` | Yes | None | Exact file or directory target. It must be non-empty and cannot contain a NUL byte. Resolution rules are described below. |
-| `access` | Yes | None | One of `"deny"`, `"read-only"`, or `"read-write"`. |
-| `optional` | No | `false` | If `true`, an absent resolved target produces a warning and is skipped. It does not protect a target created later; restart Blindfold after creating it. |
-| `reason` | No | `""` | Human-readable explanation shown by inspection output. It does not change enforcement. |
+Relative paths are resolved from the policy directory. Absolute paths, `~`,
+`~/path`, and complete environment-variable references such as `$CACHE_DIR`
+are supported. Environment variables cannot be embedded in paths, and shell
+expressions, globs, braces, and command substitution are rejected.
 
-Access values have these effects:
+Existing paths are resolved through symlinks. Duplicate targets and rules that
+make a child more permissive than its parent are rejected. The project root
+cannot be denied or made read-only, and the active policy is always protected
+from modification.
 
-- `deny` replaces a file with an inaccessible file mount or a directory with an
-  inaccessible read-only directory mount. Contents and future descendants of a
-  denied directory cannot be traversed from inside the sandbox.
-- `read-only` explicitly exposes the canonical target without write access.
-  This is useful for documenting intent and for paths that interact with more
-  specific rules.
-- `read-write` overmounts the canonical file or directory writable. Use this to
-  grant access outside the project or to document a writable project path. The
-  project root itself is already writable.
+Run `blind explain [agent]` to see resolved paths, skipped optional rules,
+implicit protections, and final mounts.
 
-### Path forms and expansion
+## Security model and limitations
 
-Relative paths are resolved from the directory containing `.blindfold.toml`.
-Absolute paths are accepted. Blindfold also supports:
+Blindfold treats the agent and all of its child processes as untrusted. It
+trusts the host user, the `blind` binary, the loaded policy, Bubblewrap, and the
+Linux kernel.
 
-- `~` and `~/path`, expanded from the current user's home directory;
-- a complete environment-variable reference such as `$CACHE_DIR` or
-  `${CACHE_DIR}`, when its value is a non-empty absolute path.
+A configured `deny` rule prevents sandboxed processes from reading, changing,
+replacing, or traversing that host path. The name and metadata may remain
+visible. Denial applies to future descendants of a denied directory, but an
+optional path that does not exist at startup is skipped and must be protected
+by restarting Blindfold after it is created.
 
-Environment variables cannot be embedded inside another path. Blindfold does
-not evaluate shell expressions, globs, braces, command substitution, quoting,
-or pipelines. Examples such as `$HOME/cache`, `secrets/*`, `{one,two}`, and
-`$(command)` are rejected instead of interpreted.
+Blindfold does not protect against compromised trusted components, root,
+secrets copied to another location, remote services with host access, or
+aliases outside the policy's resolved startup paths. It fails closed when a
+required path, policy, prerequisite, or sandbox setup is invalid.\
 
-Every existing target is resolved through symlinks before validation and
-enforcement. Two different configured paths that resolve to the same canonical
-target are duplicates and are rejected. `optional = true` only handles a target
-that is absent after ordinary path resolution; it does not make an unset or
-relative environment variable acceptable, and it does not suppress other path
-errors.
+Blindfold rejects denied regular files when known hard-link aliases make
+the configured path insufficient. It does not protect data that was
+already copied to a separate filesystem object or location.
 
-### Rule composition and rejected configurations
+## Verified demo
 
-Blindfold orders restrictions by strength: `deny` is stronger than
-`read-only`, which is stronger than `read-write`. Parent and child rules must
-not weaken that ordering. In particular:
-
-- a child below a denied parent is rejected as redundant;
-- a child cannot be more permissive than its configured parent;
-- duplicate canonical targets are rejected;
-- `/`, `/proc`, and `/dev` cannot be explicit targets;
-- the project root cannot be `deny` or `read-only`;
-- a denied path cannot contain the project root or the active policy file;
-- a user rule cannot weaken an implicit deny for host control sockets or other
-  protected runtime controls;
-- the active `.blindfold.toml` may only be explicitly `read-only`; when omitted,
-  Blindfold adds that protection automatically.
-
-`read-only` and `read-write` require a regular file or directory. `deny` also
-supports other existing filesystem object types because enforcement replaces
-the target rather than exposing it. Use `blind explain [agent]` to inspect
-expanded paths, canonical targets, skipped optional rules, implicit controls,
-and final effective mounts before launch.
-
-### Git behavior
-
-Ordinary Git works when the root repository's `.git` is not denied, including
-the supported Git-file indirection used by linked worktrees and submodules.
-Setting `git_history = "hidden"` or explicitly denying `.git` hides the
-repository history and disables Git
-operations such as `git log` and `git show` inside Blindfold. Safe mediated
-commits with hidden history are not part of the MVP. Nested repositories that
-already live inside the project mount remain usable unless separately denied.
-
-## One-command verified demo
-
-The demo requires only the installed `blind` binary and Bubblewrap. It creates a
-disposable project containing only visibly fake fixtures, verifies every policy
-boundary inside Blindfold, and removes the project:
+Run a disposable sandbox that checks denied, read-only, and writable paths;
+network isolation; and hidden Git metadata:
 
 ```sh
 blind demo
 ```
 
-The command verifies denied file and directory access, readable-but-immutable
-reference material, writable project content, a writable external cache, a
-private network namespace, hidden Git metadata, and an immutable active policy.
-Its complete stable output is recorded in
-[`examples/demo-output.txt`](examples/demo-output.txt).
-
-To run those checks and then open a real coding agent in the same policy, use:
+To run the checks and then open an agent in the same sandbox:
 
 ```sh
 blind demo --codex
@@ -310,80 +199,73 @@ blind demo --claude
 blind demo --opencode
 ```
 
-The demo is cleaned up when the checks finish or the selected agent exits. No
-demo fixture is tracked in the Blindfold repository.
-
-## MVP non-goals and limitations
-
-Blindfold is not a complete hostile-code sandbox. The MVP does not claim
-protection against:
-
-- Linux kernel or Bubblewrap vulnerabilities; root; the trusted host user
-  outside the sandbox; or pre-launch mutation of the `blind` binary;
-- deliberate mount-namespace, kernel, ptrace, keyring, networking, or
-  persistence attacks beyond the tested filesystem boundary;
-- values already copied into environment variables, terminal output, generated
-  files, remote services, Git commits, or agent chat;
-- the selected agent's writable config, authentication, logs, sessions, skills,
-  or package cache, unless an explicitly denied child still permits the agent
-  to start;
-- remote MCP servers, remote agent services, or network services that already
-  have host filesystem access;
-- hard-link aliases to files beneath a denied directory, or confidentiality of
-  filenames and metadata (an exact denied file with multiple hard links is
-  rejected at startup);
-- dynamic matching of files that do not exist at launch (exact existing paths
-  only), or path-level access audit logs;
-- safe Git commits while `.git` is denied; or
-- hidden-test execution that conceals test source or results.
-
-The host network namespace is retained when `network = "shared"`; network
-traffic is neither filtered nor mediated in that mode. With `network =
-"isolated"`, Bubblewrap creates a private network namespace without configured
-interfaces. Host D-Bus, systemd-user, Docker, Podman,
-SSH-agent, and similar discovered control sockets are blocked, but that does not
-expand the guarantee beyond the documented filesystem boundary.
+The fixtures are visibly fake and removed when the command or agent exits. See
+the expected output in [`examples/demo-output.txt`](examples/demo-output.txt).
 
 ## Troubleshooting
 
-- `blind` is not found: add `$HOME/.local/bin` to `PATH`, or invoke
-  `$HOME/.local/bin/blind` directly.
-- `bwrap`, `fd`/`fdfind`, or `fzf` is missing: rerun `scripts/install.sh` and
-  review its displayed package-manager command.
-- no supported agent or `go` is found: install Go and at least one of Codex,
-  Claude Code, or OpenCode yourself, configure the agent, and rerun the
-  installer. Blindfold deliberately installs none of them.
-- Bubblewrap reports that namespaces are unavailable: enable unprivileged user
-  namespaces according to your distribution's security policy. Blindfold has
-  no unsandboxed fallback.
-- no policy is found: run `blind init` at the intended project root, then invoke
+- **`blind` is not found:** Add `$HOME/.local/bin` to `PATH` or use the full
+  path `$HOME/.local/bin/blind`.
+- **A dependency is missing:** Rerun `scripts/install.sh` and review the package
+  manager command it displays.
+- **Namespaces are unavailable:** Enable unprivileged user namespaces according
+  to your Linux distribution's security policy. There is no unsandboxed fallback.
+- **No policy is found:** Run `blind init` at the project root and invoke
   Blindfold from that directory or a descendant.
-- a required path is missing or invalid: correct the exact policy path, or mark
-  a genuinely optional rule `optional = true`; inspect the result with
-  `blind explain`.
-- Git commands fail: check whether `.git` is denied. Remove that deny only if
-  exposing repository metadata is the intended tradeoff.
-- the demo reports that Bubblewrap is missing or too old: install Bubblewrap
-  0.11.0 or newer, then rerun `blind demo`.
-- a filename is still listed: denial means inaccessible, not invisible;
-  metadata-only operations such as `stat` may succeed.
+- **A required path is missing:** Correct it or set `optional = true` when the
+  path is genuinely optional, then check `blind explain`.
+- **Git commands fail:** Git history is hidden or `.git` is explicitly denied.
+- **A denied filename is visible:** Denial makes its contents inaccessible; it
+  does not necessarily hide the name or metadata.
 
-## Manual Linux acceptance
+## Roadmap
 
-Before a release or Build Week claim, build with the repository's declared Go
-version; run unit tests, the mandatory Bubblewrap security suite, and `go vet`;
-exercise `blind init` cancellation and selection; and run each supported agent
-interactively to check terminal I/O, resize, interruption, and exit. Repeat
-the fake denied reads with `cat`, Python, and generated Go, confirm a live
-allowed edit, compare `blind explain` and `blind dry-run` with the policy, and
-confirm terminating the parent terminal ends the sandboxed process tree. Repeat
-the checks on every distribution claimed for a release and record the exact
-output. The repository currently contains Fedora acceptance evidence. CI builds
-Bubblewrap from its pinned source archive on Ubuntu and runs the complete
-security suite, but interactive terminal acceptance remains manual.
+- Domain-level network allowlisting and audit logs
+- Mediated Git operations while history remains hidden
+- macOS sandbox backend
+
+## OpenAI Build Week 2026
+
+Blindfold is a **Developer Tools** submission for
+[OpenAI Build Week 2026](https://openai.devpost.com/). The repository was
+created on July 18, 2026, during the July 13–21 submission period; the dated
+[commit history](https://github.com/Namishk/blindfold/commits/master/) records
+the project from its initial setup through the verified Linux release.
+
+### How Codex and GPT-5.6 contributed
+
+Blindfold was implemented primarily through Codex, powered by GPT-5.6. Codex
+accelerated the path from an initial security idea to a reviewable threat
+model, implementation plan, and working Go CLI. It helped trace Bubblewrap's
+mount and process boundaries, implement policy parsing and sandbox planning,
+and iterate on failures found by unit and Linux integration tests.
+
+Codex also helped extend the core boundary into a usable product: interactive
+policy setup, `explain` and `dry-run` inspection, adapters for Codex, Claude
+Code, and OpenCode, installers, release packaging, the disposable verified
+demo, and user documentation. GPT-5.6 was especially useful for carrying
+security constraints across those layers and reviewing whether the tests
+proved the documented behavior rather than merely exercising code paths.
+
+### Product and engineering decisions
+
+I made the key decisions that define the project: enforce access at
+the operating-system boundary instead of trusting prompts; keep the live
+project writable while making the rest of the host read-only by default; apply
+restrictions to the agent's complete local process tree; and fail closed rather
+than fall back to an unsandboxed launch. I also chose the exact-path
+policy model, Linux and Bubblewrap as the first supported platform, the
+user-facing CLI workflow, and the documented limits of the security claim.
+
+Suggestions from Codex were accepted only after inspection against those
+decisions and verification with focused tests. Evidence available to judges
+includes the public commit history, [CI workflow](.github/workflows/ci.yml),
+[recorded demo output](examples/demo-output.txt), published checksummed Linux
+binaries, and the `blind demo` test path above. The required `/feedback` Codex
+Session ID is provided with the Devpost submission.
 
 ## License
 
-Blindfold is available under the [MIT License](LICENSE). Bundled dependency
-licenses and the separate Bubblewrap runtime acknowledgement are recorded in
+Blindfold is available under the [MIT License](LICENSE). Dependency licenses
+and the Bubblewrap acknowledgement are listed in
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
